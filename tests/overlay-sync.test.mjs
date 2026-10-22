@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { connectOverlay } from "../src/voice/overlaySync.js";
+import { connectOverlay, OVERLAY_DISMISS_DELAYS } from "../src/voice/overlaySync.js";
 
 test("HUD subscribes before recovering a state emitted while its page was loading", async () => {
   const order = [], states = [];
@@ -47,4 +47,57 @@ test("unmount during listener registration releases listeners and prevents late 
   await connection.ready;
   assert.deepEqual(states, []);
   assert.deepEqual(released.sort(), ["dictation-level", "dictation-state"]);
+});
+
+for (const [state, delay] of Object.entries(OVERLAY_DISMISS_DELAYS)) {
+  test(`HUD dismisses ${state} feedback even when its main window stays hidden`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const calls = [];
+    const connection = connectOverlay({
+      listen: async () => () => {},
+      invoke: async (name, args) => {
+        calls.push({ name, args });
+        if (name === "get_overlay_state") return { state, revision: 7 };
+      },
+      onState: () => {}, onLevel: () => {},
+    });
+    await connection.ready;
+    assert.equal(calls.length, 1);
+    if (delay) t.mock.timers.tick(delay - 1);
+    assert.equal(calls.length, 1);
+    t.mock.timers.tick(delay ? 1 : 0);
+    assert.deepEqual(calls.at(-1), { name: "dismiss_overlay", args: { revision: 7 } });
+    connection.dispose();
+  });
+}
+
+test("old HUD feedback cannot dismiss a new recording or another completion", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let update;
+  const dismissed = [];
+  const connection = connectOverlay({
+    listen: async (event, handler) => { if (event === "dictation-state") update = handler; return () => {}; },
+    invoke: async (name, args) => {
+      if (name === "get_overlay_state") return { state: "done", revision: 1 };
+      if (name === "dismiss_overlay") dismissed.push(args.revision);
+    },
+    onState: () => {}, onLevel: () => {},
+  });
+  await connection.ready;
+  t.mock.timers.tick(OVERLAY_DISMISS_DELAYS.done - 1);
+  update({ payload: { state: "recording", revision: 2 } });
+  t.mock.timers.tick(5000);
+  assert.deepEqual(dismissed, []);
+  update({ payload: { state: "done", revision: 3 } });
+  t.mock.timers.tick(OVERLAY_DISMISS_DELAYS.done - 1);
+  assert.deepEqual(dismissed, []);
+  update({ payload: { state: "done", revision: 4 } });
+  t.mock.timers.tick(OVERLAY_DISMISS_DELAYS.done - 1);
+  assert.deepEqual(dismissed, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(dismissed, [4]);
+  update({ payload: { state: "error", revision: 5 } });
+  connection.dispose();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(dismissed, [4]);
 });

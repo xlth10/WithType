@@ -38,7 +38,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
-import { connectOverlay } from "./voice/overlaySync.js";
+import { connectOverlay, OVERLAY_DISMISS_DELAYS } from "./voice/overlaySync.js";
 
 import { createVocabularyStore } from "./vocabulary/store.js";
 import { emptyVocabulary } from "./vocabulary/rules.js";
@@ -54,7 +54,7 @@ import { useNativeRecorder } from "./dictation/useNativeRecorder.js";
 import { APPLE_SPEECH_LANGUAGES, appleSpeechIssue, isAppleAsr, speechConfigured, speechModelLabel } from "./dictation/asrProvider.js";
 import { createVoiceController } from "./dictation/controller.js";
 import { displayShortcut, shortcutFromKeydown } from "./shortcuts/capture.js";
-import { copyResult, normalizeDelivery, recentResult, needsResultCard } from "./dictation/delivery.js";
+import { copyResult, MANUAL_INSERT_DELAY_MS, MANUAL_INSERT_DELAY_SECONDS, normalizeDelivery, recentResult, needsResultCard } from "./dictation/delivery.js";
 import { ASK_INSTRUCTION, BUILTIN_SKILLS, buildMessages, findBuiltinSkill } from "./text/builtinSkills.js";
 import { createSkillStore } from "./text/skillStore.js";
 import {
@@ -820,10 +820,10 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     setState("processing");
     await desktopInvoke("hide_answer_card", {}, true).catch(() => {});
     setAnswerCard(null);
-    for (let remaining = 3; remaining > 0; remaining -= 1) {
+    for (let remaining = MANUAL_INSERT_DELAY_SECONDS; remaining > 0; remaining -= 1) {
       if (generation !== startGenerationRef.current) return;
       setCountdown(remaining);
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      await new Promise(resolve => setTimeout(resolve, MANUAL_INSERT_DELAY_MS));
     }
     if (generation !== startGenerationRef.current) return;
     setCountdown(null);
@@ -1072,7 +1072,6 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       setPendingFailure(null);
       setState("done");
       setPhase("answer");
-      setTimeout(() => setState((current) => current === "done" ? "idle" : current), 680);
       return;
     }
     if (["done", "paste-failed", "archived-result"].includes(event.type)) {
@@ -1107,6 +1106,10 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       if (needsResultCard(delivery)) {
         setAnswerCard(resultCard);
         if (isTauri()) desktopInvoke("show_delivery_card", { text: event.text, status: delivery.status, message: resultCard.message, requestId: event.requestId }, true).catch((error) => notify(describeError(error), false));
+      } else if (answerCardRef.current?.kind === "delivery") {
+        const previousRequestId = answerCardRef.current.requestId;
+        setAnswerCard(null);
+        if (isTauri()) desktopInvoke("hide_answer_card", { requestId: previousRequestId }, true).catch((error) => notify(describeError(error), false));
       }
       if (delivery.status === "retained") {
         stateRef.current = "error";
@@ -1117,7 +1120,6 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       notify(event.warning ? `${delivery.message} · 已使用识别原文：${event.warning}` : delivery.message, !event.warning && delivery.status !== "sent");
       setState("done");
       setPhase(delivery.status);
-      setTimeout(() => setState((current) => (current === "done" ? "idle" : current)), 680);
     }
   };
 
@@ -1150,10 +1152,8 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
   useEffect(() => {
     if (!isTauri() || windowLabel !== "main") return undefined;
     const controller = createVoiceController({ invoke: desktopInvoke, listen,
-      onStatus: (status) => {
-        setControllerStatus(status);
-        if (status.message) notify(status.message, false);
-      },
+      onStatus: setControllerStatus,
+      onNotice: (message) => notify(message, false),
       onInterrupt: () => { cancelRef.current({ preserveAudio: true }); refreshRecoverableAudio(); },
       onAction: ({ action, text, inputToken }) => {
         if (action.startsWith("toggle-")) return toggleRef.current(action.slice(7), "", inputToken);
@@ -1645,6 +1645,12 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     desktopInvoke("set_overlay_state", { state, intent, phase, countdown }, true)
       .catch((error) => notify(`录音浮窗显示失败：${describeError(error)}`, false));
   }, [state, intent, phase, countdown, windowLabel]);
+
+  useEffect(() => {
+    if (windowLabel !== "main" || state !== "done") return undefined;
+    const timer = setTimeout(() => setState((current) => current === "done" ? "idle" : current), OVERLAY_DISMISS_DELAYS.done);
+    return () => clearTimeout(timer);
+  }, [state, windowLabel]);
 
   useEffect(() => {
     if (!isTauri() || windowLabel !== "main" || state !== "recording") return;

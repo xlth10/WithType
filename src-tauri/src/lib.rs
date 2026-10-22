@@ -133,6 +133,24 @@ struct FloatingContext {
     monitor: Option<tauri::Monitor>,
     overlay_state: Option<OverlayState>,
 }
+impl FloatingContext {
+    fn dismiss_overlay(&mut self, revision: u64) -> Option<OverlayState> {
+        let current = self.overlay_state.as_ref()?;
+        if current.revision == revision && current.state == "idle" {
+            return Some(current.clone());
+        }
+        if current.revision != revision || !matches!(current.state.as_str(), "done" | "error") {
+            return None;
+        }
+        let idle = OverlayState {
+            state: "idle".into(),
+            revision: revision + 1,
+            ..Default::default()
+        };
+        self.overlay_state = Some(idle.clone());
+        Some(idle)
+    }
+}
 #[derive(Default)]
 struct FloatingContextState(Mutex<FloatingContext>);
 
@@ -1287,6 +1305,7 @@ struct OverlayState {
     intent: String,
     phase: String,
     countdown: Option<u32>,
+    revision: u64,
 }
 
 #[tauri::command]
@@ -1303,6 +1322,30 @@ fn get_overlay_state(app: AppHandle) -> Result<OverlayState, String> {
 }
 
 #[tauri::command]
+fn dismiss_overlay(app: AppHandle, revision: u64) -> Result<(), String> {
+    let context = app.state::<FloatingContextState>();
+    let mut context = context.0.lock().map_err(|error| error.to_string())?;
+    let terminal = context
+        .overlay_state
+        .as_ref()
+        .is_some_and(|state| state.state != "idle");
+    if let Some(idle) = context.dismiss_overlay(revision) {
+        if let Some(window) = app.get_webview_window("overlay") {
+            if terminal {
+                window
+                    .emit("dictation-state", idle)
+                    .map_err(|error| error.to_string())?;
+            }
+            #[cfg(windows)]
+            overlay_windows::hide(window.hwnd().map_err(|error| error.to_string())?.0 as isize)?;
+            #[cfg(not(windows))]
+            window.hide().map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn set_overlay_state(
     app: AppHandle,
     state: String,
@@ -1310,11 +1353,12 @@ fn set_overlay_state(
     phase: Option<String>,
     countdown: Option<u32>,
 ) -> Result<(), String> {
-    let payload = OverlayState {
+    let mut payload = OverlayState {
         state: state.clone(),
         intent: intent.unwrap_or_default(),
         phase: phase.unwrap_or_default(),
         countdown,
+        revision: 0,
     };
     let new_session = {
         let context = app.state::<FloatingContextState>();
@@ -1322,22 +1366,40 @@ fn set_overlay_state(
         let fresh = context.overlay_state.as_ref().is_none_or(|previous| {
             previous.state == "idle" || (state == "recording" && previous.state != "recording")
         });
+        payload.revision = context
+            .overlay_state
+            .as_ref()
+            .map_or(1, |previous| previous.revision + 1);
         context.overlay_state = Some(payload.clone());
         fresh
     };
     if let Some(window) = app.get_webview_window("overlay") {
-        window
-            .emit("dictation-state", payload)
-            .map_err(|error| error.to_string())?;
-        if state == "idle" {
-            window.hide().map_err(|error| error.to_string())?;
-        } else {
+        if state != "idle" {
             if let Some(monitor) = floating_monitor(&app, &window, new_session) {
                 place_floating(&window, &monitor, floating::Surface::Hud)?;
             }
             window
                 .set_always_on_top(true)
                 .map_err(|error| error.to_string())?;
+        }
+        let context = app.state::<FloatingContextState>();
+        let context = context.0.lock().map_err(|error| error.to_string())?;
+        if context
+            .overlay_state
+            .as_ref()
+            .is_none_or(|current| current.revision != payload.revision)
+        {
+            return Ok(());
+        }
+        window
+            .emit("dictation-state", payload)
+            .map_err(|error| error.to_string())?;
+        if state == "idle" {
+            #[cfg(windows)]
+            overlay_windows::hide(window.hwnd().map_err(|error| error.to_string())?.0 as isize)?;
+            #[cfg(not(windows))]
+            window.hide().map_err(|error| error.to_string())?;
+        } else {
             #[cfg(windows)]
             overlay_windows::show(window.hwnd().map_err(|e| e.to_string())?.0 as isize)?;
             #[cfg(not(windows))]
@@ -1672,6 +1734,7 @@ pub fn run() {
             get_phrase_shortcut_status,
             set_overlay_state,
             get_overlay_state,
+            dismiss_overlay,
             text_api::save_text_api_key,
             text_api::test_text_connection,
             text_api::process_text,
@@ -1700,6 +1763,61 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::{FloatingContext, OverlayState};
+
+    #[test]
+    fn only_current_terminal_feedback_can_be_dismissed() {
+        for state in ["done", "error"] {
+            let mut context = FloatingContext {
+                overlay_state: Some(OverlayState {
+                    state: state.into(),
+                    revision: 2,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(context.dismiss_overlay(1).is_none());
+            assert_eq!(context.overlay_state.as_ref().unwrap().state, state);
+            let idle = context.dismiss_overlay(2).unwrap();
+            assert_eq!(idle.state, "idle");
+            assert_eq!(idle.revision, 3);
+            assert!(context.dismiss_overlay(2).is_none());
+        }
+    }
+
+    #[test]
+    fn delayed_feedback_cannot_dismiss_active_recording_or_processing() {
+        for state in ["recording", "processing"] {
+            let mut context = FloatingContext {
+                overlay_state: Some(OverlayState {
+                    state: state.into(),
+                    revision: 2,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(context.dismiss_overlay(2).is_none());
+            assert_eq!(context.overlay_state.as_ref().unwrap().state, state);
+        }
+    }
+
+    #[test]
+    fn idle_visibility_cleanup_does_not_emit_another_state_revision() {
+        let mut context = FloatingContext {
+            overlay_state: Some(OverlayState {
+                state: "idle".into(),
+                revision: 2,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(context.dismiss_overlay(2).unwrap().revision, 2);
+        assert_eq!(context.dismiss_overlay(2).unwrap().revision, 2);
+    }
 }
 
 #[cfg(test)]

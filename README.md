@@ -31,7 +31,7 @@ Mac 本机构建现提供 CoreAudio 录音、钥匙串及加密历史、辅助�
 
 问答与投递结果共用卡片定位：优先放在当前文字光标下方，空间不足时放上方；未取得光标时，在鼠标所在显示器的工作区底部居中。按对应屏幕 DPI 计算并限制在工作区内，避开任务栏。同一张卡片在流式更新期间保持位置，正文在卡片内部滚动。
 
-开始录音时记录预期输入框，自动输入前复核窗口、控件、可读正文与可获取的选区。没有有效目标、目标变化或无法确认输入时，保留完整正文并显示结果卡片；不会把发送 Ctrl+V 直接称为“已输入”。无法复制时也保留卡片和历史，可再次点击复制。重试、保留原文和历史重新转写只生成/复制结果；点击卡片的“3秒后输入”后，切到需要的输入框，倒计时结束再检测目标。手动重新输入不会启动自动词汇学习。
+开始录音时记录预期输入框，自动输入前复核窗口、控件、可读正文与可获取的选区。没有有效目标、目标变化或无法确认输入时，保留完整正文并显示结果卡片；不会把发送 Ctrl+V 直接称为“已输入”。无法复制时也保留卡片和历史，可再次点击复制。重试、保留原文和历史重新转写只生成/复制结果；点击卡片的“1秒后输入”后，切到需要的输入框，倒计时结束再检测目标。手动重新输入不会启动自动词汇学习。
 
 最终正文默认保留在系统剪贴板，不再延迟恢复旧内容。处理期间用户另行复制的新内容优先保留，语音正文改由卡片取回。最近完成结果独立保存在历史中，开始新录音、失败或取消不会清空上一份结果；重启后从历史恢复，可用快捷键或托盘重新复制。随便问的回答不会自动改写剪贴板。原生录音上限为 15 分钟，HUD 在最后一分钟显示倒计时。实现和 Windows 验收项见 [交互优化说明](docs/interaction-optimization.md)。
 
@@ -82,9 +82,13 @@ rustup toolchain install stable-x86_64-pc-windows-gnu
 WITHTYPE_MINGW_DIR=/c/msys64/mingw64/bin ./build-local.sh
 ```
 
-脚本使用 GNU Rust、同一目录下的 gcc/ar/dlltool/windres 与 `-pipe`，先运行测试，再构建，不包含参考仓库里的个人用户名路径。此脚本不是 macOS 交叉编译脚本。
+先将真实私有模型配置保存在 `private/withtype-model-profile.json`（已被 Git 忽略），或通过 `WITHTYPE_PRIVATE_PROFILE` 指定其路径。每次正式构建必须同时产生公版和私有版，缺少私有配置会直接失败，不替换之前通过测试的版本。
 
-GNU 主程序在 `src-tauri/target/x86_64-pc-windows-gnu/release/withtype.exe`；安装包在该目录的 `bundle/` 下。便携压缩包在 `dist/windows/withtype-windows-x64-portable.zip`，校验文件为同名 `.sha256`。解压后保留整个文件夹，需要系统已安装 WebView2 Runtime。
+脚本使用 GNU Rust、同一目录下的 gcc/ar/dlltool/windres 与 `-pipe`，调用统一的 `npm run desktop:build` 完成 Rust 测试、程序编译、生产资源测试、两版打包、JS 测试和安装集成测试。此脚本不是 macOS 交叉编译脚本。
+
+正式产物固定在 `dist/windows/current/public/` 与 `dist/windows/current/private/`，分别包含 `WithType-public-setup.exe`、`WithType-private-setup.exe` 及对应 ZIP。公版额外提供 `withtype-windows-x64-portable.zip`。文件名不随版本号增加，内部版本与校验值记录在 `build-receipt.json`。
+
+两版先在临时目录生成并验证，全部通过后整体覆盖 `current`；失败保留上一版。成功后删除临时包和替换期间的上一版副本，不累积日期目录、旧 EXE 或 ZIP。详细命令和保留规则见 [Windows 双版本分发流程](docs/private-windows-distribution.md)。
 
 ## Windows MSVC 与 CI
 
@@ -92,15 +96,14 @@ GNU 主程序在 `src-tauri/target/x86_64-pc-windows-gnu/release/withtype.exe`�
 
 ```powershell
 npm ci
-npm test
-cargo test --manifest-path src-tauri/Cargo.toml --lib
 npm run desktop:build
-./scripts/package-windows.ps1 -ReleaseDir src-tauri/target/release
 ```
 
-主程序位于 `src-tauri/target/release/withtype.exe`，NSIS/MSI 位于 `release/bundle/`。打包脚本核验 x64 PE 格式、EXE/DLL 类型与压缩包校验和。
+统一入口自动识别工具链，也可传入 `--target x86_64-pc-windows-msvc`。主程序位于 `src-tauri/target/<target>/release/withtype.exe`，默认分发 NSIS 安装版；打包脚本核验 EXE/DLL 格式、压缩包校验和及两版是否来自同一程序。
 
-`.github/workflows/build-windows.yml` 保留 Windows MSVC 构建、JS/Rust 测试和产物上传，托管到 GitHub 仓库根目录时可使用。当前远端为 GitLab，仓库没有 `.gitlab-ci.yml`，普通 GitLab 推送不会执行这份 GitHub Actions 工作流。
+`.github/workflows/build-windows.yml` 使用同一入口，需要配置 `WITHTYPE_PRIVATE_MODEL_PROFILE_JSON` Secret。CI 只上传公版，保留 7 天；包含密钥的私有包与私有配置在 CI 结束时清理。私有版通过本机构建后定向分发。
+
+该工作流托管到 GitHub 仓库根目录时可使用。当前远端为 GitLab，仓库没有 `.gitlab-ci.yml`，普通 GitLab 推送不会执行这份 GitHub Actions 工作流。
 
 ## 当前验证范围
 

@@ -19,6 +19,9 @@ src-tauri/icons/Square*.png
 src-tauri/icons/StoreLogo.png
 
 # Local configuration, Python caches and logs
+private/
+scripts/WithTypeCredentialWriter.dll
+withtype-model-profile.json
 .env
 .env.*
 !.env.example

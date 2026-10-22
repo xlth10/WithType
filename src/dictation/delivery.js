@@ -1,5 +1,8 @@
 const STATUSES = new Set(["inserted", "sent", "copied", "retained"]);
 
+export const MANUAL_INSERT_DELAY_SECONDS = 1;
+export const MANUAL_INSERT_DELAY_MS = MANUAL_INSERT_DELAY_SECONDS * 1000;
+
 export function normalizeDelivery(value) {
   if (!value || !STATUSES.has(value.status)) {
     return { status: "retained", copied: false, pasted: false, message: "投递没有返回确认，结果已保留，请手动复制" };
@@ -28,4 +31,4 @@ export function recentResult(history) {
     delivery: entry.delivery, savedAt: entry.savedAt } : null;
 }
 
-export function needsResultCard(delivery) { return delivery?.status !== "inserted"; }
+export function needsResultCard(delivery) { return !["inserted", "sent"].includes(delivery?.status); }

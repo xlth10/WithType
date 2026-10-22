@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const windowsOnly = { skip: process.platform === "win32" ? false : "Requires Windows PowerShell" };
-const run = (args) => spawnSync(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "scripts/verify-windows-processing.ps1"), ...args], { cwd: root, encoding: "utf8" });
+const run = (args, env = process.env) => spawnSync(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "scripts/verify-windows-processing.ps1"), ...args], { cwd: root, encoding: "utf8", env });
 
-test("Windows comparison forwards identical whitelisted settings and vocabulary to both source roots", windowsOnly, async () => {
+test("Windows comparison forwards identical whitelisted settings and vocabulary with multiple Node installations", windowsOnly, async () => {
   const directory = await mkdtemp(join(tmpdir(), "withtype-windows-contract-"));
   try {
     const before = join(directory, "before");
@@ -20,10 +20,15 @@ test("Windows comparison forwards identical whitelisted settings and vocabulary 
     const settings = join(directory, "settings.json");
     const vocabulary = join(directory, "vocabulary.json");
     const manifest = join(directory, "manifest.json");
-    const native = join(directory, "pipeline-benchmark.exe");
+    const native = join(directory, "pipeline benchmark.exe");
     const output = join(directory, "output");
     await mkdir(before);
     await mkdir(scripts, { recursive: true });
+    const otherNode = join(directory, "other node");
+    await symlink(dirname(process.execPath), otherNode, "junction");
+    const env = { ...process.env };
+    const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") || "Path";
+    env[pathKey] = [dirname(process.execPath), otherNode, env[pathKey]].join(delimiter);
     await writeFile(settings, JSON.stringify({
       asrProvider: "apple", asrEndpoint: "https://speech.example.test/v1", asrModel: "private-asr",
       textEndpoint: "https://text.example.test", textModel: "existing-text", vocabulary: "徐翔=徐向",
@@ -47,7 +52,7 @@ test("Windows comparison forwards identical whitelisted settings and vocabulary 
       "-BaselineRoot", before, "-OptimizedRoot", after, "-Manifest", manifest,
       "-AudioDir", directory, "-SettingsPath", settings, "-VocabularyPath", vocabulary,
       "-NativeBenchmarkExe", native, "-OutputDir", output,
-    ]);
+    ], env);
     assert.equal(result.status, 0, result.stderr || result.stdout);
     const baseline = JSON.parse(await readFile(join(output, "baseline/contract.json"), "utf8"));
     const optimized = JSON.parse(await readFile(join(output, "optimized/contract.json"), "utf8"));

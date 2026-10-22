@@ -1,9 +1,17 @@
 // Readiness/command transport for the native supervisor. It owns no recording or UI state.
-export function createVoiceController({ invoke, listen, onStatus = () => {}, onAction = () => {}, onInterrupt = () => {}, onError = () => {} }) {
+export function createVoiceController({ invoke, listen, onStatus = () => {}, onNotice = () => {}, onAction = () => {}, onInterrupt = () => {}, onError = () => {} }) {
   let disposed = false, resourcesReady = false, subscribed = false, ready = false, generation = null;
   let allowReady = true, phase = "starting", registering = false;
   const subscriptions = [], tasks = new Map();
   let initialization;
+  let lastNotice = "";
+
+  function report(status) {
+    onStatus(status);
+    const key = `${status.generation}:${status.message || ""}`;
+    if (status.message && key !== lastNotice) onNotice(status.message);
+    lastNotice = key;
+  }
 
   async function announce() {
     if (disposed || !subscribed || !resourcesReady || !allowReady || registering || ready || generation === null) return;
@@ -11,7 +19,7 @@ export function createVoiceController({ invoke, listen, onStatus = () => {}, onA
     registering = true;
     try {
       const status = await invoke("voice_controller_ready", { generation: token });
-      if (!disposed && token === generation && allowReady) { ready = true; phase = "ready"; onStatus(status); }
+      if (!disposed && token === generation && allowReady) { ready = true; phase = "ready"; report(status); }
     } catch (error) { if (!disposed && token === generation && allowReady) onError(error); }
     finally {
       registering = false;
@@ -28,7 +36,7 @@ export function createVoiceController({ invoke, listen, onStatus = () => {}, onA
     generation = status.generation;
     phase = status.phase;
     allowReady = !["suspended", "failed", "stopped"].includes(phase) && (!reset || phase !== "recovering");
-    onStatus(status);
+    report(status);
     void announce();
   }
   async function handleAction({ payload }) {
@@ -56,7 +64,7 @@ export function createVoiceController({ invoke, listen, onStatus = () => {}, onA
           if (["suspended", "failed", "stopped", "recovering"].includes(payload.phase)) { ready = false; allowReady = false; }
           if (payload.phase === "ready" && resourcesReady && subscribed && allowReady) ready = true;
           phase = payload.phase;
-          onStatus(payload);
+          report(payload);
         }],
       ];
       await Promise.all(handlers.map(async ([event, handler]) => {

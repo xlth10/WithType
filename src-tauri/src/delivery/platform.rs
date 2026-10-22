@@ -817,7 +817,9 @@ fn write_clipboard(
     use windows_sys::Win32::{
         Foundation::{GlobalFree, HGLOBAL},
         System::{
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, GetClipboardOwner, OpenClipboard, SetClipboardData,
+            },
             Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
         },
     };
@@ -868,7 +870,74 @@ fn write_clipboard(
             return Err(Reason::ClipboardFailed);
         }
         memory.0 = std::ptr::null_mut(); // Windows owns the transferred memory.
-        Ok(GetClipboardSequenceNumber())
+        // CloseClipboard synthesizes CF_TEXT/CF_OEMTEXT/CF_LOCALE and advances
+        // the sequence again. A stamp taken while locked rejects our own write.
+        drop(_clipboard);
+        let sequence = GetClipboardSequenceNumber();
+        // A different writer may have won immediately after the lock released.
+        // Do not adopt its sequence and then paste its content into the target.
+        if GetClipboardOwner() != owner {
+            return Err(Reason::ClipboardChanged);
+        }
+        Ok(sequence)
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
+
+    #[test]
+    #[ignore = "uses the desktop clipboard; the desktop fixture saves and restores its formats"]
+    fn committed_sequence_matches_closed_clipboard_and_stale_writes_are_rejected() {
+        unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let owner = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                0,
+                0,
+                0,
+                1,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!owner.is_null());
+            struct Window(windows_sys::Win32::Foundation::HWND);
+            impl Drop for Window {
+                fn drop(&mut self) {
+                    unsafe { DestroyWindow(self.0); }
+                }
+            }
+            let _window = Window(owner);
+            let flag = AtomicBool::new(false);
+            let before = GetClipboardSequenceNumber();
+            let receipt =
+                write_clipboard("WithType clipboard regression", owner, Some(before), &flag)
+                    .unwrap();
+            assert_eq!(
+                receipt,
+                GetClipboardSequenceNumber(),
+                "receipt must describe the committed clipboard after Windows synthesizes text formats"
+            );
+            let mut clipboard = arboard::Clipboard::new().unwrap();
+            assert_eq!(
+                clipboard.get_text().unwrap(),
+                "WithType clipboard regression"
+            );
+
+            clipboard.set_text("Newer user copy").unwrap();
+            assert_eq!(
+                write_clipboard("Stale dictation", owner, Some(receipt), &flag),
+                Err(Reason::ClipboardChanged)
+            );
+            assert_eq!(clipboard.get_text().unwrap(), "Newer user copy");
+        }
     }
 }
 

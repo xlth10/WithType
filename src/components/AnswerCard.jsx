@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ClipboardText, PaperPlaneTilt, X } from "@phosphor-icons/react";
 import { AppIcon } from "./AppIcon.jsx";
+import { MANUAL_INSERT_DELAY_SECONDS } from "../dictation/delivery.js";
 
 /** A shared reading surface for answers and explicitly reviewed Skill output. */
 export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert }) {
@@ -89,7 +90,7 @@ export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert }) {
         {error && <p className="answer-error" role="alert">{error}</p>}
       </div>
       {!isSkill && !isDelivery && <form className="answer-followup" onSubmit={submit}><textarea rows={1} aria-label="继续追问" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); e.currentTarget.form.requestSubmit(); } }} placeholder="继续提问，按 Enter 发送" maxLength={2000} disabled={streaming} /><button type="submit" aria-label="发送追问" disabled={!draft.trim() || streaming}><PaperPlaneTilt size={18} weight="fill" /></button></form>}
-      <footer><span>{isDelivery ? card.message : isSkill ? "结果已保留在历史中" : "回答仅显示在卡片中"}</span><button onClick={copy} disabled={!latestAnswer}>{copied ? <Check size={16} /> : <ClipboardText size={16} />}{copied ? "已复制" : (isSkill || isDelivery) ? "复制结果" : "复制回答"}</button>{onInsert && <button onClick={() => onInsert(latestAnswer)} disabled={streaming || !latestAnswer}>3秒后输入</button>}</footer>
+      <footer><span>{isDelivery ? card.message : isSkill ? "结果已保留在历史中" : "回答仅显示在卡片中"}</span><button onClick={copy} disabled={!latestAnswer}>{copied ? <Check size={16} /> : <ClipboardText size={16} />}{copied ? "已复制" : (isSkill || isDelivery) ? "复制结果" : "复制回答"}</button>{onInsert && <button onClick={() => onInsert(latestAnswer)} disabled={streaming || !latestAnswer}>{MANUAL_INSERT_DELAY_SECONDS}秒后输入</button>}</footer>
     </section>
   </main>;
 }

@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AUTO_COMMAND_CONFIDENCE, classifyAsrError, createPipeline } from "../src/dictation/pipeline.js";
+import { classifyAsrError, createPipeline } from "../src/dictation/pipeline.js";
 
 test("ASR 错误分类区分认证、限流、格式与临时故障", () => {
   assert.equal(classifyAsrError("ASR 服务返回 HTTP 401 Unauthorized"), "auth");
@@ -150,6 +150,48 @@ function findEvent(events, type) {
   return events.find((event) => event.type === type) || null;
 }
 
+test("Apple 转写使用录音开始时的识别方式与语言快照，不要求网络服务配置", async () => {
+  for (const native of [false, true]) {
+    let request;
+    const command = native ? "transcribe_native_audio" : "transcribe_audio";
+    const { pipeline, pasted, calls } = makePipeline({
+      [command]: async (payload) => { request = payload.request; return { text: "这是本机识别结果", durationMs: 42 }; },
+      release_native_audio: async () => {},
+    });
+    const settings = { ...LOCAL_SETTINGS, asrProvider: "apple", appleSpeechLocale: "zh-CN", asrEndpoint: "", asrModel: "" };
+    const snapshot = pipeline.begin({ intent: "dictation", settings });
+    settings.asrProvider = "openai";
+    settings.appleSpeechLocale = "en-US";
+    const result = await pipeline.complete({ snapshot, audio: native ? { nativeSessionId: "apple-session", audioMs: 1000 } : AUDIO });
+    assert.equal(result.ok, true);
+    assert.equal(request.provider, "apple");
+    assert.equal(request.locale, "zh-CN");
+    assert.equal(request.endpoint, "");
+    assert.equal(request.model, "");
+    assert.deepEqual(pasted, ["这是本机识别结果"]);
+    assert.ok(calls.includes(command));
+    if (native) assert.equal(request.sessionId, "apple-session");
+  }
+});
+
+test("Apple 识别取消后迟到的文本不得输入或写历史", async () => {
+  let finish, started;
+  const didStart = new Promise((resolve) => { started = resolve; });
+  const { pipeline, pasted, events } = makePipeline({
+    transcribe_native_audio: async () => { started(); return new Promise((resolve) => { finish = resolve; }); },
+    cancel_paste: async () => {}, cancel_audio_session: async () => {}, cancel_text_request: async () => {},
+  });
+  const snapshot = pipeline.begin({ intent: "dictation", settings: { ...LOCAL_SETTINGS, asrProvider: "apple", appleSpeechLocale: "zh-CN" } });
+  const completion = pipeline.complete({ snapshot, audio: { nativeSessionId: "apple-cancel", audioMs: 1000 } });
+  await didStart;
+  pipeline.cancel();
+  finish({ text: "这段不该出现", durationMs: 50 });
+  const result = await completion;
+  assert.equal(result.stale, true);
+  assert.deepEqual(pasted, []);
+  assert.ok(!events.some((event) => event.type === "result" || event.type === "archived-result"));
+});
+
 test("粘贴失败保留最终结果并退出处理中，命令原句不会被当成正文", async () => {
   const events = [];
   const pipeline = createPipeline({
@@ -262,7 +304,7 @@ test("取消后迟到的文字结果同样不上屏", async () => {
   assert.deepEqual(pasted, []);
 });
 
-test("auto 模式下高置信度命令走命令路径", async () => {
+test("旧 auto 设置不会把口述生成要求改成命令任务", async () => {
   const { pipeline, calls, pasted } = makePipeline({
     transcribe_audio: async () => ({ text: "帮我写封邮件给客户", durationMs: 120 }),
     process_text: async (payload) =>
@@ -274,14 +316,14 @@ test("auto 模式下高置信度命令走命令路径", async () => {
   const snapshot = pipeline.begin({ intent: "dictation", settings: { ...TEXT_SETTINGS, autoIntent: true } });
   const result = await pipeline.complete({ snapshot, audio: AUDIO });
 
-  assert.deepEqual(calls, ["transcribe_audio", "process_text", "process_text", "paste_text"]);
+  assert.deepEqual(calls, ["transcribe_audio", "paste_text"]);
   assert.equal(result.ok, true);
-  assert.equal(result.intent, "command");
-  assert.equal(result.text, "尊敬的客户：附件是本周进展。");
-  assert.deepEqual(pasted, ["尊敬的客户：附件是本周进展。"]);
+  assert.equal(result.intent, "dictation");
+  assert.equal(result.text, "帮我写封邮件给客户");
+  assert.deepEqual(pasted, ["帮我写封邮件给客户"]);
 });
 
-test("auto 模式下置信度不足按普通口述处理", async () => {
+test("旧 auto 设置不增加分类请求，词库仍正常纠正", async () => {
   const { pipeline, calls, pasted } = makePipeline({
     transcribe_audio: async () => ({ text: "快问三这个模型怎么样", durationMs: 120 }),
     process_text: async () => ({ text: '{"intent":"command","confidence":0.5}', durationMs: 50 }),
@@ -291,10 +333,9 @@ test("auto 模式下置信度不足按普通口述处理", async () => {
   const snapshot = pipeline.begin({ intent: "dictation", settings });
   const result = await pipeline.complete({ snapshot, audio: AUDIO });
 
-  assert.ok(0.5 < AUTO_COMMAND_CONFIDENCE);
   assert.equal(result.intent, "dictation");
   assert.equal(result.text, "Qwen3这个模型怎么样", "普通口述要经过词典替换");
-  assert.deepEqual(calls, ["transcribe_audio", "process_text", "paste_text"]);
+  assert.deepEqual(calls, ["transcribe_audio", "paste_text"]);
   assert.deepEqual(pasted, ["Qwen3这个模型怎么样"]);
 });
 
@@ -409,13 +450,13 @@ test("第三个入口翻译并输入译文", async () => {
   assert.deepEqual(pasted, ["We have a meeting tomorrow."]);
 });
 
-test("普通口述末尾的语言口令只翻译正文", async () => {
+test("明确翻译入口的语言口令只翻译正文", async () => {
   let sent;
   const { pipeline, pasted } = makePipeline({
     transcribe_audio: async () => ({ text: "明天开会，用日文。", durationMs: 120 }),
     process_text: async (payload) => { sent = payload.request; return { text: "明日会議があります。" }; },
   });
-  const snapshot = pipeline.begin({ intent: "dictation", settings: TEXT_SETTINGS });
+  const snapshot = pipeline.begin({ intent: "translate", settings: TEXT_SETTINGS });
   const result = await pipeline.complete({ snapshot, audio: AUDIO });
   assert.equal(result.intent, "translate");
   assert.equal(sent.rawText, "明天开会");

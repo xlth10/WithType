@@ -1,5 +1,6 @@
 //! Windows UI Automation access. Create, use and drop on the same MTA worker.
 use crate::delivery::policy::{self, Editability, Reason, TextWitness};
+use crate::delivery::selection::{SelectionContext, SelectionStatus, MAX_SELECTION_UTF16};
 use std::time::{Duration, Instant};
 use windows::{
     core::Interface,
@@ -178,6 +179,7 @@ impl FocusedField {
                 .element
                 .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 .ok()
+                .filter(|_| matches!(self.text_source, "focused" | "focused_child"))
                 .filter(|pattern| {
                     pattern
                         .CurrentIsReadOnly()
@@ -188,15 +190,12 @@ impl FocusedField {
             let text = if let Some(value) = value {
                 value.to_string()
             } else {
-                let pattern = text_pattern(&self.element)?;
-                pattern
-                    .DocumentRange()
-                    .ok()?
+                self.text_scope()?
                     .GetText(16385)
                     .ok()?
                     .to_string()
             };
-            (text.chars().count() <= 16384).then_some(text)
+            (text.encode_utf16().count() <= 16384).then_some(text)
         }
     }
 
@@ -334,10 +333,81 @@ impl FocusedField {
         }
     }
 
+    /// Reads only the provider's explicit selection, including read-only text.
+    /// A missing pattern is unavailable; it is never permission to read a value
+    /// or document, synthesize a selection from the caret, or use the clipboard.
+    pub(crate) fn read_selection(&self, deadline: Instant) -> SelectionContext {
+        if Instant::now() >= deadline {
+            return SelectionContext::status(SelectionStatus::Timeout);
+        }
+        if let Err(reason) = self.guarded() {
+            return SelectionContext::from_reason(reason);
+        }
+        if !self.is_focused() {
+            return SelectionContext::status(SelectionStatus::FocusChanged);
+        }
+        let result = (|| unsafe {
+            let pattern = text_pattern(&self.element)?;
+            let ranges = pattern.GetSelection().ok()?;
+            match ranges.Length().ok()? {
+                0 => Some(SelectionContext::status(SelectionStatus::Empty)),
+                1 => {
+                    let range = ranges.GetElement(0).ok()?;
+                    let enclosing = range.GetEnclosingElement().ok()?;
+                    if let Err(reason) = guard_element(&enclosing, self.pid) {
+                        return Some(SelectionContext::from_reason(reason));
+                    }
+                    if Instant::now() >= deadline {
+                        return Some(SelectionContext::status(SelectionStatus::Timeout));
+                    }
+                    // One extra UTF-16 unit detects overflow without truncating
+                    // a longer reference into a misleading partial quotation.
+                    let text = range.GetText((MAX_SELECTION_UTF16 + 1) as i32)
+                        .ok()?.to_string();
+                    Some(SelectionContext::selected(text))
+                }
+                n if n > 1 => Some(SelectionContext::status(SelectionStatus::Multiple)),
+                _ => None,
+            }
+        })()
+        .unwrap_or_else(|| SelectionContext::status(SelectionStatus::Unavailable));
+        if Instant::now() >= deadline {
+            SelectionContext::status(SelectionStatus::Timeout)
+        } else if let Err(reason) = self.guarded() {
+            SelectionContext::from_reason(reason)
+        } else if !self.is_focused() {
+            SelectionContext::status(SelectionStatus::FocusChanged)
+        } else if Instant::now() >= deadline {
+            SelectionContext::status(SelectionStatus::Timeout)
+        } else {
+            result
+        }
+    }
+
     pub(crate) fn witness(&self, radius: usize) -> Option<TextWitness> {
         self.guarded().ok()?;
         unsafe {
             let selection = self.selection_range()?;
+            let scope = self.text_scope()?;
+            // Chromium ranges can move beyond the element's DocumentRange and
+            // into the surrounding page. Never treat that page as editor text.
+            if selection
+                .CompareEndpoints(
+                    TextPatternRangeEndpoint_Start,
+                    &scope,
+                    TextPatternRangeEndpoint_Start,
+                )
+                .ok()? < 0
+                || selection
+                    .CompareEndpoints(
+                        TextPatternRangeEndpoint_End,
+                        &scope,
+                        TextPatternRangeEndpoint_End,
+                    )
+                    .ok()? > 0
+            {
+                return None;
+            }
             // Never use a truncated selection as evidence that its contents
             // stayed unchanged while recording.
             let selected = selection.GetText(16385).ok()?.to_string();
@@ -356,6 +426,22 @@ impl FocusedField {
             before
                 .MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -radius)
                 .ok()?;
+            if before
+                .CompareEndpoints(
+                    TextPatternRangeEndpoint_Start,
+                    &scope,
+                    TextPatternRangeEndpoint_Start,
+                )
+                .ok()? < 0
+            {
+                before
+                    .MoveEndpointByRange(
+                        TextPatternRangeEndpoint_Start,
+                        &scope,
+                        TextPatternRangeEndpoint_Start,
+                    )
+                    .ok()?;
+            }
             let after = selection.Clone().ok()?;
             after
                 .MoveEndpointByRange(
@@ -367,6 +453,22 @@ impl FocusedField {
             after
                 .MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, radius)
                 .ok()?;
+            if after
+                .CompareEndpoints(
+                    TextPatternRangeEndpoint_End,
+                    &scope,
+                    TextPatternRangeEndpoint_End,
+                )
+                .ok()? > 0
+            {
+                after
+                    .MoveEndpointByRange(
+                        TextPatternRangeEndpoint_End,
+                        &scope,
+                        TextPatternRangeEndpoint_End,
+                    )
+                    .ok()?;
+            }
             let before = before.GetText(16385).ok()?.to_string();
             let after = after.GetText(16385).ok()?.to_string();
             if before.encode_utf16().count() > 16384 || after.encode_utf16().count() > 16384 {
@@ -378,6 +480,25 @@ impl FocusedField {
                 after,
             })
         }
+    }
+
+    unsafe fn text_scope(&self) -> Option<IUIAutomationTextRange> {
+        if self.text_source == "focused_child"
+            || self
+                .automation
+                .CompareElements(&self.origin, &self.element)
+                .ok()?
+                .as_bool()
+        {
+            return text_pattern(&self.element)?.DocumentRange().ok();
+        }
+        // When a TextChild redirects to a document provider, keep the bounds
+        // of the original input rather than the provider's entire document.
+        self.origin
+            .GetCurrentPatternAs::<IUIAutomationTextChildPattern>(UIA_TextChildPatternId)
+            .ok()
+            .and_then(|child| child.TextRange().ok())
+            .or_else(|| text_pattern(&self.element)?.RangeFromChild(&self.origin).ok())
     }
 
     pub fn selection_matches(&self, initial: &IUIAutomationTextRange) -> bool {

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ClipboardText, PaperPlaneTilt, X } from "@phosphor-icons/react";
+import { CaretRight, Check, ClipboardText, PaperPlaneTilt, X } from "@phosphor-icons/react";
 import { AppIcon } from "./AppIcon.jsx";
+import { MANUAL_INSERT_DELAY_SECONDS } from "../dictation/delivery.js";
+import { normalizeReference, referenceNotice } from "../text/askContext.js";
 
 /** A shared reading surface for answers and explicitly reviewed Skill output. */
 export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert }) {
@@ -16,6 +18,8 @@ export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert }) {
   const copyTimerRef = useRef(null);
   const isDelivery = card?.kind === "delivery";
   const isSkill = card?.kind === "skill";
+  const reference = normalizeReference(card?.reference);
+  const referenceWarning = !isDelivery && !isSkill ? referenceNotice(reference) : "";
   const streaming = busy || Boolean(card?.streaming);
   const progressLabel = isSkill ? "正在整理" : "正在回答";
   const latestAnswer = [...turns].reverse().find((turn) => turn.answer)?.answer || "";
@@ -58,7 +62,7 @@ export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert }) {
     setDraft(""); setError(""); setBusy(true); setCopied(false);
     setTurns((current) => [...current, { question, answer: "" }]);
     try {
-      const answer = await onFollowup({ turns: previous, question, onDelta: (text) => {
+      const answer = await onFollowup({ turns: previous, question, reference, onDelta: (text) => {
         if (generation !== generationRef.current) return;
         setTurns((current) => current.map((turn, i) => i === current.length - 1 ? { ...turn, answer: text } : turn));
       } });
@@ -79,17 +83,22 @@ export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert }) {
   };
 
   return <main className="answer-shell">
-    <section className="answer-card" aria-label={isDelivery ? "语音结果" : isSkill ? "写法整理结果" : "提问回答"}>
+    <section className="answer-card" aria-label={isDelivery ? "语音结果" : isSkill ? "按模板整理的结果" : "提问回答"}>
       <header data-tauri-drag-region>
-        <div className="answer-heading" data-tauri-drag-region><AppIcon size={34} className="answer-app-icon" /><div data-tauri-drag-region><strong data-tauri-drag-region>{card.title || (isDelivery ? "语音结果" : isSkill ? "整理结果" : "提问")}</strong><small data-tauri-drag-region>{streaming ? progressLabel : isDelivery ? card.message : isSkill ? "整理完成 · 可复制使用" : "可以继续追问"}</small></div></div>
+        <div className="answer-heading" data-tauri-drag-region><AppIcon size={34} className="answer-app-icon" /><div data-tauri-drag-region><strong data-tauri-drag-region>{card.title || (isDelivery ? "语音结果" : isSkill ? "整理结果" : "随心问")}</strong>{(streaming || isDelivery) && <small data-tauri-drag-region>{streaming ? progressLabel : card.message}</small>}</div></div>
         <button className="icon-button" onClick={close} aria-label="关闭回答" title="关闭 · Esc"><X size={18} /></button>
       </header>
       <div className="answer-content" ref={contentRef} onScroll={() => { const el = contentRef.current; followScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64; }} aria-live={streaming ? "polite" : "off"} aria-busy={streaming}>
+        {!isDelivery && !isSkill && reference.status === "selected" && <details className="answer-reference" key={card.requestId || card.question}>
+          <summary><CaretRight size={14} aria-hidden="true" /><span>引用</span><span className="answer-reference-excerpt">{reference.text.replace(/\s+/g, " ").trim()}</span></summary>
+          <pre>{reference.text}</pre>
+        </details>}
+        {referenceWarning && <p className="answer-reference-warning" role="status">{referenceWarning}</p>}
         {turns.map((turn, index) => <article className="answer-turn" key={index}>{turn.question && <div className="answer-question"><span>{isSkill ? "口述内容" : index ? "继续追问" : "你的问题"}</span><p>{turn.question}</p></div>}<div className="answer-response"><span className="answer-response-label">{isDelivery ? "语音结果" : isSkill ? "整理结果" : "回答"}</span><p className="answer-text">{turn.answer || (streaming && index === turns.length - 1 ? `${progressLabel}…` : "")}</p></div></article>)}
         {error && <p className="answer-error" role="alert">{error}</p>}
       </div>
       {!isSkill && !isDelivery && <form className="answer-followup" onSubmit={submit}><textarea rows={1} aria-label="继续追问" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); e.currentTarget.form.requestSubmit(); } }} placeholder="继续提问，按 Enter 发送" maxLength={2000} disabled={streaming} /><button type="submit" aria-label="发送追问" disabled={!draft.trim() || streaming}><PaperPlaneTilt size={18} weight="fill" /></button></form>}
-      <footer><span>{isDelivery ? card.message : isSkill ? "结果已保留在历史中" : "回答仅显示在卡片中"}</span><button onClick={copy} disabled={!latestAnswer}>{copied ? <Check size={16} /> : <ClipboardText size={16} />}{copied ? "已复制" : (isSkill || isDelivery) ? "复制结果" : "复制回答"}</button>{onInsert && <button onClick={() => onInsert(latestAnswer)} disabled={streaming || !latestAnswer}>3秒后输入</button>}</footer>
+      <footer>{(isDelivery || isSkill) && <span>{isDelivery ? card.message : "结果已保留在历史中"}</span>}<button onClick={copy} disabled={!latestAnswer}>{copied ? <Check size={16} /> : <ClipboardText size={16} />}{copied ? "已复制" : (isSkill || isDelivery) ? "复制结果" : "复制回答"}</button>{onInsert && <button onClick={() => onInsert(latestAnswer)} disabled={streaming || !latestAnswer}>{MANUAL_INSERT_DELAY_SECONDS}秒后输入</button>}</footer>
     </section>
   </main>;
 }

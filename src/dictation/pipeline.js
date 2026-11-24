@@ -9,17 +9,16 @@ import { cloneSkill } from "../text/skillContract.js";
 //    宁可什么都不输入，也不能把「帮我写封邮件」这种指令当正文打进别人的文档。
 
 import { ASK_INSTRUCTION, BUILTIN_SKILLS, COMMAND_INSTRUCTION, SMART_INSTRUCTION, buildMessages, findBuiltinSkill } from "../text/builtinSkills.js";
-import { applyLearnedVocabulary } from "../vocabulary/learning.js";
+import { applyLearnedVocabulary, collectAsrHotWords } from "../vocabulary/rules.js";
+import { hasExplicitCorrection, needsSmartEditing } from "../text/dictationRouting.js";
 import { applyVocabulary, effectiveTextLength, lightlyCleanText, stripShortTrailingFullStop } from "../text/localText.js";
 import { parseOutputLanguage, translationInstruction } from "../text/outputLanguage.js";
 import { splitText, stablePrefix, referenceTail, TEXT_CHUNK_LIMIT } from "../text/segments.js";
 import { copyResult, normalizeDelivery } from "./delivery.js";
+import { normalizeReference } from "../text/askContext.js";
 
 export const INTENTS = ["dictation", "command", "ask", "translate", "skill"];
 export const SMART_DIRECT_OUTPUT_MAX_LENGTH = 15;
-
-/** 命令识别的最低置信度：低于它一律按普通口述处理，避免误拦用户的正常输入。 */
-export const AUTO_COMMAND_CONFIDENCE = 0.85;
 
 export function classifyAsrError(error) {
   const message = String(error?.message || error || "");
@@ -119,6 +118,7 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
         const value = await invoke("capture_input_target", {
           sessionId: snapshot.requestId,
           ...(snapshot.inputToken ? { inputToken: snapshot.inputToken } : {}),
+          ...(snapshot.intent === "ask" ? { includeSelection: true } : {}),
         }, () => Promise.resolve());
         capture = value?.reason ? value : { reason: "ready", message: "", elapsedMs: elapsedSince(started) };
       } catch (error) {
@@ -126,6 +126,7 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
       }
       if (!guard(snapshot)) return false;
       snapshot.inputCapture = capture;
+      if (snapshot.intent === "ask") snapshot.reference = normalizeReference(capture.selection || { status: "unavailable" });
       onEvent({ type: "input-target", requestId: snapshot.requestId, capture });
       return true;
     })();
@@ -134,7 +135,7 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
   }
 
   /** 把当前配置固化成快照。录音期间用户改模式、改词典、改 Skill 都不影响这一条任务。 */
-  const makeSnapshot = (requestId, { intent, settings, customSkills = [], windowContext = null, skillId = "", inputToken = null }) => {
+  const makeSnapshot = (requestId, { intent, settings, customSkills = [], windowContext = null, skillId = "", inputToken = null, reference = null }) => {
     const selectedSkill = mergeSkill(skillId || (intent === "skill" ? settings.actionSkillId : settings.selectedSkillId), customSkills);
     return {
       requestId,
@@ -145,9 +146,13 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
       skill: cloneSkill(selectedSkill),
       windowContext,
       inputToken,
+      reference: normalizeReference(reference),
       vocabulary: settings.vocabulary || "",
       learnedEntries: (settings.learnedEntries || []).map((entry) => ({ ...entry })),
+      hotWords: collectAsrHotWords(settings.vocabulary, settings.learnedEntries),
       settings: {
+        asrProvider: settings.asrProvider === "apple" ? "apple" : "openai",
+        appleSpeechLocale: settings.appleSpeechLocale || "zh-CN",
         asrEndpoint: settings.asrEndpoint,
         asrModel: settings.asrModel,
         textEndpoint: settings.textEndpoint,
@@ -160,7 +165,6 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
         textIncremental: settings.textIncremental === true,
         autoPaste: settings.autoPaste,
         autoLearn: settings.autoLearn,
-        autoIntent: settings.autoIntent,
         keepHistoryAudio: settings.keepHistoryAudio,
         skillDelivery: settings.skillDelivery || "paste",
       },
@@ -211,7 +215,11 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
     const call = streamCalls.get(payload.callId);
     if (!call || !guard(call.snapshot) || payload.requestId !== call.snapshot.requestId) return false;
     call.snapshot.textStats.firstTokenMs ??= elapsedSince(call.started);
-    if (call.task === "ask") return true;
+    if (call.task === "ask") {
+      onEvent({ type: "answer-preview", requestId: payload.requestId, question: payload.question,
+        text: payload.text, reference: call.snapshot.reference });
+      return true;
+    }
     const text = [call.prefix, payload.text].filter(Boolean).join("\n\n");
     onEvent({ type: "text-preview", requestId: payload.requestId, text });
     return true;
@@ -221,10 +229,10 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
     const snapshot = activeSnapshot;
     if (!snapshot || sessionId !== snapshot.requestId || !guard(snapshot)
       || snapshot.intent !== "dictation" || snapshot.processingMode !== "smart"
-      || snapshot.settings.autoIntent || !snapshot.settings.textIncremental || !textReady(snapshot.settings)) return false;
+      || !snapshot.settings.textIncremental || !textReady(snapshot.settings)) return false;
     text = String(text || "").trim();
     const state = snapshot.incremental ||= { rawPrefix: "", correctedPrefix: "", segments: [], queue: Promise.resolve(), closed: false };
-    if (state.closed || state.invalid || state.failed || parseOutputLanguage(text)) return false;
+    if (state.closed || state.invalid || state.failed || hasExplicitCorrection(text)) return false;
     if (!text.startsWith(state.rawPrefix)) {
       state.invalid = true;
       for (const id of snapshot.activeTextIds) void invoke("cancel_text_request", { requestId: id }, () => Promise.resolve()).catch(() => {});
@@ -258,6 +266,9 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
 
   async function callTranscribe(snapshot, audio) {
     if (audio.nativeSessionId) {
+      if (audio.transcriptionStatus === "partial" || (audio.deviceError && audio.transcript)) {
+        return { text: audio.transcript || "", durationMs: audio.asrMs || 0, status: "partial", warning: [audio.deviceError, audio.transcriptionError].filter(Boolean).join("；") };
+      }
       if (audio.deviceError) throw new Error(audio.deviceError);
       if (audio.transcriptionError) throw new Error(audio.transcriptionError);
       if (audio.transcript !== null && audio.transcript !== undefined) {
@@ -267,8 +278,11 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
         request: {
           sessionId: audio.nativeSessionId,
           requestId: snapshot.requestId,
+          provider: snapshot.settings.asrProvider,
+          locale: snapshot.settings.appleSpeechLocale,
           endpoint: snapshot.settings.asrEndpoint,
           model: snapshot.settings.asrModel,
+          hotWords: snapshot.hotWords,
         },
       });
     }
@@ -278,8 +292,11 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
         request: {
           audioBase64: audio.audioBase64,
           filename: audio.filename,
+          provider: snapshot.settings.asrProvider,
+          locale: snapshot.settings.appleSpeechLocale,
           endpoint: snapshot.settings.asrEndpoint,
           model: snapshot.settings.asrModel,
+          hotWords: snapshot.hotWords,
         },
       },
       // 浏览器预览没有桌面后端，给一段固定文本以便走通界面流程。
@@ -291,9 +308,9 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
   }
 
   async function callProcessText(snapshot, { task, rawText, instruction, outputFormat, skillId, template, context = "", prefix = "", budget = stageBudget(snapshot) }) {
-    const messages = buildMessages({ ...template, instruction, outputFormat, rawText, task });
+    const messages = buildMessages({ ...template, instruction, outputFormat, rawText, task, reference: task === "ask" ? snapshot.reference : undefined });
     if (context) messages[1].content = `前文仅作衔接参考，不得复述或增加当前段没有的事实：\n<<<CONTEXT>>>\n${referenceTail(context)}\n<<<END CONTEXT>>>\n\n${messages[1].content}`;
-    const fast = ["intent", "translate", "smart"].includes(task) ? snapshot.settings.textFastModel : "";
+    const fast = ["translate", "smart"].includes(task) ? snapshot.settings.textFastModel : "";
     const fallback = String(snapshot.settings.textFallbackModels || "").split(/[\n,，]/).map((name) => name.trim()).filter(Boolean).slice(0, 5);
     const configured = [...new Set([fast, snapshot.settings.textModel, ...fallback].filter(Boolean))];
     const available = configured.filter((model) => (quotaCooldown.get(model) || 0) <= Date.now());
@@ -349,10 +366,11 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
     try {
       const budget = stageBudget(snapshot);
       if (request.rawText.length > MAX_TEXT_CHARS && !["smart", "translate"].includes(request.task)) throw new Error("这项任务需要完整上下文，文本超过单次处理上限；原文已保留，请分段运行");
+      if (request.task === "smart" && hasExplicitCorrection(request.rawText) && request.rawText.length > MAX_TEXT_CHARS) throw new Error("这段长口述含有改口，需要全文确认；已保留完整原文，请缩短单次口述后重试");
       const state = snapshot.incremental;
       let reused = [];
       if (state) state.closed = true;
-      if (request.task === "smart" && state && !state.invalid && request.rawText.startsWith(state.correctedPrefix)) {
+      if (request.task === "smart" && state && !state.invalid && !hasExplicitCorrection(request.rawText) && request.rawText.startsWith(state.correctedPrefix)) {
         state.closed = true;
         state.finishBudget = budget;
         await Promise.race([state.queue, new Promise((resolve) => { const timer = setTimeout(resolve, remaining(budget)); state.waitTimer = timer; })]);
@@ -392,41 +410,6 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
   }
 
   /**
-   * 可选的分流：让文字模型判断这次口述是普通输入还是命令。
-   * 任何不确定（超时、解析失败、置信度不足）都退回普通口述——
-   * 误把普通输入当命令会让用户丢字，误把命令当普通输入只是没生成，代价小得多。
-   */
-  async function classifyIntent(snapshot, rawText) {
-    if (!textReady(snapshot.settings)) return "dictation";
-    const started = clock();
-    try {
-      const response = await callProcessText(snapshot, {
-        task: "intent",
-        rawText: splitText(rawText)[0],
-        instruction:
-          '判断下面这段口述的意图。只输出一行 JSON，不要任何解释或代码块标记，格式为 {"intent":"dictation"或"command","confidence":0到1的小数}。' +
-          "dictation 表示用户想直接把这段话输入到光标处；command 表示用户在要求你生成内容（例如让它写一封邮件、列一个提纲、改写一段话）。",
-        outputFormat: "plain",
-      });
-      if (!guard(snapshot)) return null;
-      const match = String(response.text || "").match(/\{[\s\S]*\}/);
-      if (!match) return "dictation";
-      const parsed = JSON.parse(match[0]);
-      const confidence = Number(parsed.confidence);
-      if (parsed.intent === "command" && Number.isFinite(confidence) && confidence >= AUTO_COMMAND_CONFIDENCE) {
-        return "command";
-      }
-      return "dictation";
-    } catch (error) {
-      // 分流失败不打扰用户，静默按普通口述继续。
-      void error;
-      return "dictation";
-    } finally {
-      snapshot.classifyMs = elapsedSince(started);
-    }
-  }
-
-  /**
    * 走完一条完整任务：ASR → 本地处理 → 可选文字整理 → 上屏。
    *
    * audio 为 null 表示录音阶段就失败了；此时只上报错误，不产生任何副作用。
@@ -436,7 +419,11 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
     args.snapshot.stoppedAt ??= clock();
     try {
       if (!await prepare(args.snapshot)) return { ok: false, stage: "cancelled", stale: true };
+      if (args.snapshot.intent === "ask" && args.snapshot.capturePending && !await args.snapshot.capturePending) return { ok: false, stage: "cancelled", stale: true };
+      if (!guard(args.snapshot)) return { ok: false, stage: "cancelled", stale: true };
       const result = await runTask(args);
+      // Failed/partial recordings stay in the recovery spool. Marking them as
+      // history audio would hide them without a successful history entry.
       if ((result.ok || ["paste", "copy"].includes(result.stage)) && args.audio?.nativeSessionId) {
         if (args.snapshot.settings.keepHistoryAudio || args.snapshot.preserveAudio) {
           await invoke("retain_native_audio", { sessionId: args.audio.nativeSessionId }, () => Promise.resolve()).catch((error) => {
@@ -482,6 +469,7 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
           skillId: snapshot.skill?.id,
           skillDelivery: snapshot.settings.skillDelivery,
           windowContext: snapshot.windowContext,
+          reference: snapshot.intent === "ask" ? snapshot.reference : undefined,
         });
       }
       return { ok: false, stage: "asr" };
@@ -490,16 +478,30 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
     if (!guard(snapshot)) return { ok: false, stage: "cancelled", stale: true };
 
     const asrMs = Number(asr.durationMs) || elapsedSince(asrStarted);
-    const rawText = String(asr.text || "").trim();
+    snapshot.asrText = String(asr.text || "");
+    const rawText = snapshot.asrText.trim();
+    if (asr.status === "partial") {
+      snapshot.preserveAudio = true;
+      const message = `语音识别未完成，已保留录音和识别到的部分文字。${asr.warning ? ` ${asr.warning}` : ""}`;
+      onEvent({ type: "error", requestId: snapshot.requestId, stage: "asr", errorKind: "partial",
+        recognitionStatus: "partial", message, partialText: rawText, asrText: snapshot.asrText,
+        audioSessionId: audio.nativeSessionId, audioMs: audio.audioMs, intent: snapshot.intent,
+        skillId: snapshot.skill?.id, skillDelivery: snapshot.settings.skillDelivery, windowContext: snapshot.windowContext,
+        reference: snapshot.intent === "ask" ? snapshot.reference : undefined });
+      return { ok: false, stage: "asr", recognitionStatus: "partial", text: rawText, message };
+    }
     const timings = { encodeMs: audio.encodeMs || 0, asrMs, stopToAsrMs: elapsedSince(snapshot.stoppedAt), classifyMs: 0, textMs: 0, pasteMs: 0, audioMs: audio.audioMs, inputChars: rawText.length };
     if (!rawText) {
-      onEvent({ type: "error", requestId: snapshot.requestId, stage: "asr", message: "识别结果为空，请再说一次" });
+      onEvent({ type: "error", requestId: snapshot.requestId, stage: "asr", message: audio.nativeSessionId ? "识别结果为空，录音已保留，可重新识别" : "识别结果为空，请再说一次", errorKind: "empty",
+        audioSessionId: audio.nativeSessionId || null, audioMs: audio.audioMs, intent: snapshot.intent,
+        skillId: snapshot.skill?.id, skillDelivery: snapshot.settings.skillDelivery, windowContext: snapshot.windowContext,
+        reference: snapshot.intent === "ask" ? snapshot.reference : undefined });
       return { ok: false, stage: "asr" };
     }
 
     let intent = snapshot.intent;
     let sourceText = rawText;
-    if (intent === "dictation") {
+    if (intent === "translate") {
       const languageCommand = parseOutputLanguage(rawText);
       if (languageCommand) {
         intent = "translate";
@@ -507,16 +509,9 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
         snapshot.translationLanguage = languageCommand.language;
       }
     }
-    if (intent === "dictation" && snapshot.settings.autoIntent && textReady(snapshot.settings)) {
-      onEvent({ type: "state", requestId: snapshot.requestId, state: "processing", phase: "classify" });
-      const classified = await classifyIntent(snapshot, rawText);
-      if (classified === null) return { ok: false, stage: "cancelled", stale: true };
-      intent = classified;
-      timings.classifyMs = snapshot.classifyMs || 0;
-    }
-
     // 命令模式下不做词典替换，避免把用户的指令词改掉。
     const corrected = intent === "command" ? sourceText : applyVocabulary(applyLearnedVocabulary(sourceText, snapshot.learnedEntries, snapshot.vocabulary), snapshot.vocabulary);
+    snapshot.correctedText = corrected;
 
     return finishTask(snapshot, { intent, corrected, timings });
   }
@@ -551,7 +546,7 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
         if (stage.ok && stage.text) finalText = stage.text;
         else textFailure = stage.error || "文字模型没有返回内容";
       }
-    } else if (intent === "skill" || snapshot.processingMode === "skill" || (snapshot.processingMode === "smart" && effectiveTextLength(corrected) > SMART_DIRECT_OUTPUT_MAX_LENGTH)) {
+    } else if (intent === "skill" || snapshot.processingMode === "skill" || (snapshot.processingMode === "smart" && needsSmartEditing(corrected, SMART_DIRECT_OUTPUT_MAX_LENGTH))) {
       const skill = intent === "skill" || snapshot.processingMode === "skill" ? snapshot.skill : null;
       const modeReady = textReady(snapshot.settings);
       const skillReady = (intent !== "skill" && snapshot.processingMode !== "skill") || Boolean(skill);
@@ -599,11 +594,13 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
         timings,
         usedTextService,
         windowContext: snapshot.windowContext,
+        reference: intent === "ask" ? snapshot.reference : undefined,
         audioSessionId: snapshot.settings.keepHistoryAudio || snapshot.preserveAudio ? snapshot.nativeAudioSessionId : null,
       });
       return { ok: false, stage: "text", intent, rawText: corrected, timings };
     }
 
+    snapshot.polishedText = finalText;
     if (intent === "ask") {
       if (!guard(snapshot)) return { ok: false, stage: "cancelled", stale: true };
       timings.stopToReadyMs = elapsedSince(snapshot.stoppedAt ?? snapshot.startedAt);
@@ -616,6 +613,10 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
         requestId: snapshot.requestId,
         intent,
         question: corrected,
+        reference: snapshot.reference,
+        asrText: snapshot.asrText ?? null,
+        correctedText: corrected,
+        polishedText: finalText,
         text: finalText,
         timings,
         windowContext: snapshot.windowContext,
@@ -632,7 +633,8 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
     if (intent === "skill" && snapshot.settings.skillDelivery === "card") {
       if (!guard(snapshot)) return { ok: false, stage: "cancelled", stale: true };
       onEvent({ type: "answer", requestId: snapshot.requestId, intent, skillId: snapshot.skill?.id, title: snapshot.skill?.name || "整理结果",
-        question: corrected, text: finalText, timings, windowContext: snapshot.windowContext,
+        question: corrected, text: finalText, asrText: snapshot.asrText ?? null, correctedText: corrected,
+        polishedText: snapshot.polishedText, timings, windowContext: snapshot.windowContext,
         audioSessionId: snapshot.settings.keepHistoryAudio || snapshot.preserveAudio ? snapshot.nativeAudioSessionId : null });
       return { ok: true, text: finalText, intent, timings, pasted: false };
     }
@@ -688,7 +690,8 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
       // Keep that result recoverable without changing a newer task's UI state.
       if (delivery.copied || delivery.pasted) {
         onEvent({ type: "archived-result", requestId: snapshot.requestId, intent, text: finalText,
-          rawText, delivery, timings, windowContext: snapshot.windowContext });
+          rawText, asrText: snapshot.asrText ?? null, correctedText: snapshot.correctedText ?? rawText,
+          polishedText: snapshot.polishedText ?? finalText, delivery, timings, windowContext: snapshot.windowContext });
       }
       return { ok: false, stage: "cancelled", stale: true };
     }
@@ -700,6 +703,9 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
       intent,
       text: finalText,
       rawText,
+      asrText: snapshot.asrText ?? null,
+      correctedText: snapshot.correctedText ?? rawText,
+      polishedText: snapshot.polishedText ?? finalText,
       pasted,
       delivery,
       timings,
@@ -722,8 +728,8 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
    * 配置用当下的（而不是当时那份快照），这样「刚填好地址就点重试」能直接生效。
    * 意图沿用原值：失败时若判定是命令，重试仍然是命令，绝不会转成普通上屏。
    */
-  async function retry({ intent, rawText, settings, customSkills = [], audioMs = 0, windowContext = null, translationLanguage = "英文", skillId = "", skillDelivery }) {
-    const snapshot = begin({ intent, skillId, settings: { ...settings, skillDelivery: skillDelivery || settings.skillDelivery }, customSkills, windowContext });
+  async function retry({ intent, rawText, settings, customSkills = [], audioMs = 0, windowContext = null, translationLanguage = "英文", skillId = "", skillDelivery, reference }) {
+    const snapshot = begin({ intent, skillId, settings: { ...settings, skillDelivery: skillDelivery || settings.skillDelivery }, customSkills, windowContext, reference });
     snapshot.copyOnly = true;
     snapshot.translationLanguage = translationLanguage;
     try {
@@ -739,8 +745,9 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
     }
   }
 
-  async function retryAudio({ audioSessionId, intent, settings, customSkills = [], audioMs = 0, windowContext = null, preserveAudio = false, skillId = "", skillDelivery }) {
-    const snapshot = begin({ intent, skillId, settings: { ...settings, skillDelivery: skillDelivery || settings.skillDelivery }, customSkills, windowContext });
+  async function retryAudio({ audioSessionId, intent, settings, customSkills = [], audioMs = 0, windowContext = null, preserveAudio = false, skillId = "", skillDelivery, reference }) {
+    const snapshot = begin({ intent, skillId, settings: { ...settings, skillDelivery: skillDelivery || settings.skillDelivery }, customSkills, windowContext,
+      reference: reference ?? (intent === "ask" ? { status: "unavailable" } : null) });
     snapshot.copyOnly = true;
     snapshot.preserveAudio = preserveAudio;
     try {

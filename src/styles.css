@@ -17,6 +17,7 @@
   --faint: #676459;
   --line: #e4e0d4;
   --line-strong: #cec7b7;
+  --control-border: #8e8572;
   --surface: #fcfbf6;
   --sidebar: #f2efe5;
   --hover: #eeeadf;
@@ -123,10 +124,10 @@ button:focus-visible, a:focus-visible { outline: 2px solid #56614b; outline-offs
 .field { display: grid; gap: 7px; }
 .field:first-child, .field.full-width { grid-column: 1 / -1; }
 .field > span, .setting-label { font-size: 13px; font-weight: 620; }
-.field input, .field select, textarea { width: 100%; min-height: 44px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); outline: none; color: var(--ink); font-size: 14px; }
+.field input, .field select, textarea { width: 100%; min-height: 44px; padding: 0 10px; border: 1px solid var(--control-border); border-radius: 12px; background: var(--surface); outline: none; color: var(--ink); font-size: 14px; }
 .field select { padding-right: 26px; cursor: pointer; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 15px) 17px, calc(100% - 10px) 17px; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
 .field input:focus, .field select:focus, textarea:focus { border-color: #8f8e89; box-shadow: 0 0 0 2px rgba(32,32,32,.08); }
-.field input:disabled, .field select:disabled, textarea:disabled { background: var(--sidebar); color: var(--faint); cursor: not-allowed; }
+.field input:disabled, .field select:disabled, textarea:disabled { border-color: var(--line-strong); background: var(--sidebar); color: var(--faint); cursor: not-allowed; }
 .field small { color: var(--faint); font-size: 12px; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .test-result { margin: 14px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--sidebar); color: var(--muted); font-size: 13px; line-height: 1.6; word-break: break-word; }
@@ -390,6 +391,17 @@ html[data-surface=overlay] #root, html[data-surface=answer] #root { width: 100%;
 .answer-question p { margin: 0; font-size: 13px; line-height: 1.7; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer-response-label { display: block; margin: 0 0 8px; font-size: 12px; color: var(--muted); }
 .answer-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.85; color: var(--ink); }
+.answer-reference { margin-bottom: 20px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.answer-reference summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; color: var(--ink); font-size: 13px; }
+.answer-reference summary svg { flex: 0 0 auto; align-self: center; }
+.answer-reference[open] summary svg { transform: rotate(90deg); }
+.answer-reference summary:focus-visible { outline: 2px solid var(--focus-ink); outline-offset: 4px; }
+.answer-reference summary > span:first-of-type { flex: 0 0 auto; font-weight: 600; }
+.answer-reference-excerpt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.answer-reference[open] .answer-reference-excerpt { display: none; }
+.answer-card footer button { white-space: nowrap; }
+.answer-reference pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.65; margin: 12px 0 0; }
+.answer-reference-warning { color: var(--ink); background: var(--paper-wash); padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.6; }
 .answer-turn + .answer-turn { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 24px; }
 .answer-followup { display: flex; gap: 6px; border-top: 1px solid var(--line); align-items: flex-end; margin: 0 16px 12px; padding: 8px; background: #f0f3e9; border: 1px solid #dce3d2; border-radius: 18px; }
 .answer-followup:focus-within { outline: 2px solid #56614b; outline-offset: 2px; border-color: #56614b; }
@@ -425,6 +437,10 @@ html[data-surface=overlay] #root, html[data-surface=answer] #root { width: 100%;
 .model-jump-links a > svg { flex-shrink: 0; }
 .model-section { scroll-margin-top: 84px; }
 .model-section + .model-section { margin-top: 38px; padding-top: 34px; border-top: 1px solid var(--line-strong); }
+.model-section + .text-service-setup { margin-top: 38px; padding-top: 34px; border-top: 1px solid var(--line-strong); }
+.text-service-setup { scroll-margin-top: 84px; }
+.model-return-context { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
+.model-return-context > span { font-size: 13px; color: var(--muted); }
 .model-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 20px; }
 .model-section-heading h2 { font-size: 24px; font-weight: 600; line-height: 1.4; margin: 5px 0 7px; }
 .model-section-heading p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.75; }

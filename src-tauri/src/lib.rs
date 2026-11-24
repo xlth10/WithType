@@ -1,10 +1,15 @@
+mod apple_speech;
 mod audio;
 mod background;
+#[cfg(feature = "benchmark")]
+pub mod benchmark;
 mod card_position;
 mod correction_monitor;
 mod delivery;
 mod floating;
 mod history;
+#[cfg(target_os = "macos")]
+mod macos_crypto;
 #[cfg(windows)]
 mod overlay_windows;
 mod quick_phrase;
@@ -95,7 +100,30 @@ struct ShortcutRegistry(Mutex<RegisteredShortcuts>);
 #[derive(Default)]
 struct ShortcutCaptureState(AtomicBool);
 #[derive(Default)]
-struct InteractionActiveState(AtomicBool);
+struct InteractionActiveState {
+    capturing: AtomicBool,
+    waiting: AtomicBool,
+}
+impl InteractionActiveState {
+    fn can_cancel(&self) -> bool {
+        self.capturing.load(Ordering::SeqCst) || self.waiting.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+    #[test]
+    fn pending_can_be_cancelled_without_becoming_an_active_recording() {
+        let state = InteractionActiveState::default();
+        assert!(!state.can_cancel());
+        state.waiting.store(true, Ordering::SeqCst);
+        assert!(state.can_cancel());
+        assert!(!state.capturing.load(Ordering::SeqCst));
+        state.waiting.store(false, Ordering::SeqCst);
+        assert!(!state.can_cancel());
+    }
+}
 
 #[derive(Default, Clone)]
 struct RegisteredShortcuts {
@@ -127,6 +155,24 @@ struct QuickPhraseState {
 struct FloatingContext {
     monitor: Option<tauri::Monitor>,
     overlay_state: Option<OverlayState>,
+}
+impl FloatingContext {
+    fn dismiss_overlay(&mut self, revision: u64) -> Option<OverlayState> {
+        let current = self.overlay_state.as_ref()?;
+        if current.revision == revision && current.state == "idle" {
+            return Some(current.clone());
+        }
+        if current.revision != revision || !matches!(current.state.as_str(), "done" | "error") {
+            return None;
+        }
+        let idle = OverlayState {
+            state: "idle".into(),
+            revision: revision + 1,
+            ..Default::default()
+        };
+        self.overlay_state = Some(idle.clone());
+        Some(idle)
+    }
 }
 #[derive(Default)]
 struct FloatingContextState(Mutex<FloatingContext>);
@@ -244,6 +290,8 @@ struct AnswerCardData {
     status: Option<String>,
     message: Option<String>,
     streaming: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<delivery::SelectionContext>,
 }
 
 /// 把配置里的字符串和插件回调拿到的 Shortcut 对比。
@@ -260,8 +308,14 @@ fn matches_shortcut(shortcut: &Shortcut, value: &str) -> bool {
 struct TranscribeRequest {
     audio_base64: String,
     filename: String,
+    #[serde(default)]
     endpoint: String,
+    #[serde(default)]
     model: String,
+    provider: Option<String>,
+    locale: Option<String>,
+    #[serde(default)]
+    hot_words: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -269,6 +323,85 @@ struct TranscribeRequest {
 pub(crate) struct TranscribeResponse {
     text: String,
     duration_ms: u128,
+}
+
+/// A task keeps the recognizer selection it started with, including during retries.
+#[derive(Clone, Debug)]
+pub(crate) struct AsrConfig {
+    provider: AsrProvider,
+    endpoint: String,
+    model: String,
+    locale: String,
+    hot_words: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AsrProvider {
+    OpenAi,
+    Apple,
+}
+
+impl AsrConfig {
+    pub(crate) fn new(
+        endpoint: String,
+        model: String,
+        provider: Option<String>,
+        locale: Option<String>,
+    ) -> Result<Self, String> {
+        let provider = match provider.as_deref().unwrap_or("openai") {
+            "" | "openai" => AsrProvider::OpenAi,
+            "apple" if cfg!(target_os = "macos") => AsrProvider::Apple,
+            "apple" => return Err("Apple 系统语音识别仅支持 macOS 客户端".into()),
+            _ => return Err("未知的语音识别服务，请重新选择".into()),
+        };
+        if provider == AsrProvider::OpenAi
+            && (endpoint.trim().is_empty() || model.trim().is_empty())
+        {
+            return Err("请先填写语音服务地址与模型名称".into());
+        }
+        Ok(Self {
+            provider,
+            endpoint,
+            model,
+            locale: locale
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "zh-CN".into()),
+            hot_words: Vec::new(),
+        })
+    }
+
+    pub(crate) fn with_hot_words(mut self, words: Vec<String>) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        self.hot_words = words
+            .into_iter()
+            .take(1000)
+            .filter_map(|word| {
+                let word = word.trim();
+                if word.is_empty()
+                    || word.chars().count() > 40
+                    || word.chars().any(char::is_control)
+                    || !seen.insert(word.to_lowercase())
+                {
+                    None
+                } else {
+                    Some(word.to_owned())
+                }
+            })
+            .take(100)
+            .collect();
+        self
+    }
+
+    pub(crate) fn is_apple(&self) -> bool {
+        self.provider == AsrProvider::Apple
+    }
+
+    pub(crate) async fn prepare(&self) -> Result<(), String> {
+        if self.is_apple() {
+            require_apple_speech_ready(&apple_speech::status(self.locale.clone(), true).await?)?;
+        }
+        Ok(())
+    }
 }
 
 /// 只保存在本机历史中；不随音频或文字请求发送到模型服务。
@@ -353,6 +486,7 @@ fn show_answer_card(
     kind: Option<String>,
     title: Option<String>,
     error: Option<String>,
+    reference: Option<delivery::SelectionContext>,
 ) -> Result<(), String> {
     let card = AnswerCardData {
         question,
@@ -364,6 +498,7 @@ fn show_answer_card(
         status: None,
         message: None,
         streaming: streaming.unwrap_or(false),
+        reference: reference.map(delivery::SelectionContext::normalized),
     };
     present_card(app, card)
 }
@@ -388,6 +523,7 @@ fn show_delivery_card(
             status: Some(status),
             message: Some(message),
             streaming: false,
+            reference: None,
         },
     )
 }
@@ -531,10 +667,59 @@ fn probe_wav() -> Result<Vec<u8>, String> {
 }
 
 #[tauri::command]
-async fn test_connection(endpoint: String, model: String) -> Result<(), String> {
-    if endpoint.trim().is_empty() || model.trim().is_empty() {
-        return Err("请先填写语音服务地址与模型名称".into());
+fn native_platform() -> &'static str {
+    std::env::consts::OS
+}
+
+#[tauri::command]
+async fn apple_speech_status(
+    locale: String,
+    request_authorization: Option<bool>,
+) -> Result<apple_speech::AppleSpeechStatus, String> {
+    apple_speech::status(locale, request_authorization.unwrap_or(false)).await
+}
+
+fn require_apple_speech_ready(status: &apple_speech::AppleSpeechStatus) -> Result<(), String> {
+    if !status.platform_supported {
+        return Err("Apple 系统语音识别仅支持 macOS 客户端".into());
     }
+    match status.authorization.as_str() {
+        "authorized" => {}
+        "denied" => {
+            return Err(
+                "语音识别权限已被拒绝，请在系统设置 → 隐私与安全性 → 语音识别中允许 WithType"
+                    .into(),
+            )
+        }
+        "restricted" => return Err("系统限制了语音识别权限，请检查设备管理或家长控制设置".into()),
+        _ => return Err("尚未获得语音识别权限，请在系统授权窗口中允许 WithType".into()),
+    }
+    if !status.supports_on_device_recognition {
+        return Err(format!(
+            "当前设备或语言（{}）不支持本机语音识别，请更换语言或使用在线语音服务",
+            status.locale
+        ));
+    }
+    if !status.available {
+        return Err("Apple 系统语音识别暂不可用，请检查系统听写语言资源后重试".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn test_connection(
+    endpoint: String,
+    model: String,
+    provider: Option<String>,
+    locale: Option<String>,
+) -> Result<(), String> {
+    let config = AsrConfig::new(endpoint, model, provider, locale)?;
+    if config.is_apple() {
+        return config.prepare().await;
+    }
+    let AsrConfig {
+        endpoint, model, ..
+    } = config;
     // 通用转录服务不一定暴露 GET /models，所以用一次真实的 audio/transcriptions
     // 调用验证协议。载荷必须是有内容的音频：整段数字静音在该上游会被判成
     // 「没有解码出文字」而稳定返回 HTTP 500。
@@ -584,27 +769,48 @@ async fn test_connection(endpoint: String, model: String) -> Result<(), String> 
 
 #[tauri::command]
 async fn transcribe_audio(request: TranscribeRequest) -> Result<TranscribeResponse, String> {
+    let config = AsrConfig::new(
+        request.endpoint,
+        request.model,
+        request.provider,
+        request.locale,
+    )?
+    .with_hot_words(request.hot_words);
     let audio = STANDARD
         .decode(request.audio_base64)
         .map_err(|error| format!("录音数据无效：{error}"))?;
-    transcribe_bytes(
-        audio,
-        request.filename,
-        "audio/wav",
-        request.endpoint,
-        request.model,
-    )
-    .await
+    transcribe_with_config(audio, request.filename, "audio/wav", config, None).await
 }
 
-pub(crate) async fn transcribe_bytes(
+pub(crate) async fn transcribe_with_config(
     audio: Vec<u8>,
     filename: String,
     mime: &str,
-    endpoint: String,
-    model: String,
+    config: AsrConfig,
+    cancelled: Option<Arc<AtomicBool>>,
 ) -> Result<TranscribeResponse, String> {
-    transcribe_bytes_with_cancel(audio, filename, mime, endpoint, model, None).await
+    if cancelled
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    {
+        return Err("录音已取消".into());
+    }
+    match config.provider {
+        AsrProvider::Apple => {
+            apple_speech::transcribe(audio, config.locale, &config.hot_words, cancelled).await
+        }
+        AsrProvider::OpenAi => {
+            transcribe_bytes_with_cancel(
+                audio,
+                filename,
+                mime,
+                config.endpoint,
+                config.model,
+                cancelled,
+            )
+            .await
+        }
+    }
 }
 
 async fn cancellable_request<T, F>(
@@ -806,15 +1012,19 @@ fn insert_quick_phrase(app: &AppHandle) {
         let result = (|| -> Result<String, String> {
             let phrase = phrase?;
             phrase.ready()?;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 let id = format!("phrase-{:?}", Instant::now());
-                delivery::capture(&id)?;
+                delivery::capture_phrase(&id)?;
+                #[cfg(windows)]
                 wait_for_phrase_keys(target)?;
                 correction_monitor::stop_learning_monitor();
                 let result = delivery::deliver(phrase.text, id, true, app.clone(), false)?;
-                if !result.pasted {
+                if !matches!(result.status.as_str(), "inserted" | "sent") {
                     return Err(result.message);
+                }
+                if result.status == "sent" {
+                    return Ok("已发送短语，请确认输入".into());
                 }
                 Ok(format!(
                     "已填入{}",
@@ -825,7 +1035,7 @@ fn insert_quick_phrase(app: &AppHandle) {
                     }
                 ))
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             Err("快捷短语的全局输入需要 Windows 桌面版".into())
         })();
         let payload = match result {
@@ -844,11 +1054,14 @@ async fn capture_input_target(
     app: AppHandle,
     session_id: String,
     input_token: Option<String>,
+    include_selection: Option<bool>,
 ) -> Result<delivery::CaptureInfo, String> {
     background::require_task(&app, &session_id)?;
-    tauri::async_runtime::spawn_blocking(move || delivery::capture_target(&session_id, input_token))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        delivery::capture_target(&session_id, input_token, include_selection.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -994,19 +1207,19 @@ fn set_shortcut_capture_active(app: AppHandle, active: bool) {
 }
 
 #[tauri::command]
-fn set_interaction_active(app: AppHandle, active: bool) -> Result<(), String> {
-    let previous = app
-        .state::<InteractionActiveState>()
-        .0
-        .swap(active, Ordering::SeqCst);
-    if previous == active {
+fn set_interaction_active(app: AppHandle, active: bool, waiting: Option<bool>) -> Result<(), String> {
+    let state = app.state::<InteractionActiveState>();
+    let previous = state.can_cancel();
+    state.capturing.store(active, Ordering::SeqCst);
+    state.waiting.store(waiting.unwrap_or(false), Ordering::SeqCst);
+    let can_cancel = state.can_cancel();
+    if previous == can_cancel {
         return Ok(());
     }
-    if active {
+    if can_cancel {
         if let Err(error) = app.global_shortcut().register("Escape") {
-            app.state::<InteractionActiveState>()
-                .0
-                .store(false, Ordering::SeqCst);
+            state.capturing.store(false, Ordering::SeqCst);
+            state.waiting.store(false, Ordering::SeqCst);
             return Err(error.to_string());
         }
         Ok(())
@@ -1126,6 +1339,7 @@ struct OverlayState {
     intent: String,
     phase: String,
     countdown: Option<u32>,
+    revision: u64,
 }
 
 #[tauri::command]
@@ -1142,6 +1356,30 @@ fn get_overlay_state(app: AppHandle) -> Result<OverlayState, String> {
 }
 
 #[tauri::command]
+fn dismiss_overlay(app: AppHandle, revision: u64) -> Result<(), String> {
+    let context = app.state::<FloatingContextState>();
+    let mut context = context.0.lock().map_err(|error| error.to_string())?;
+    let terminal = context
+        .overlay_state
+        .as_ref()
+        .is_some_and(|state| state.state != "idle");
+    if let Some(idle) = context.dismiss_overlay(revision) {
+        if let Some(window) = app.get_webview_window("overlay") {
+            if terminal {
+                window
+                    .emit("dictation-state", idle)
+                    .map_err(|error| error.to_string())?;
+            }
+            #[cfg(windows)]
+            overlay_windows::hide(window.hwnd().map_err(|error| error.to_string())?.0 as isize)?;
+            #[cfg(not(windows))]
+            window.hide().map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn set_overlay_state(
     app: AppHandle,
     state: String,
@@ -1149,11 +1387,12 @@ fn set_overlay_state(
     phase: Option<String>,
     countdown: Option<u32>,
 ) -> Result<(), String> {
-    let payload = OverlayState {
+    let mut payload = OverlayState {
         state: state.clone(),
         intent: intent.unwrap_or_default(),
         phase: phase.unwrap_or_default(),
         countdown,
+        revision: 0,
     };
     let new_session = {
         let context = app.state::<FloatingContextState>();
@@ -1161,22 +1400,40 @@ fn set_overlay_state(
         let fresh = context.overlay_state.as_ref().is_none_or(|previous| {
             previous.state == "idle" || (state == "recording" && previous.state != "recording")
         });
+        payload.revision = context
+            .overlay_state
+            .as_ref()
+            .map_or(1, |previous| previous.revision + 1);
         context.overlay_state = Some(payload.clone());
         fresh
     };
     if let Some(window) = app.get_webview_window("overlay") {
-        window
-            .emit("dictation-state", payload)
-            .map_err(|error| error.to_string())?;
-        if state == "idle" {
-            window.hide().map_err(|error| error.to_string())?;
-        } else {
+        if state != "idle" {
             if let Some(monitor) = floating_monitor(&app, &window, new_session) {
                 place_floating(&window, &monitor, floating::Surface::Hud)?;
             }
             window
                 .set_always_on_top(true)
                 .map_err(|error| error.to_string())?;
+        }
+        let context = app.state::<FloatingContextState>();
+        let context = context.0.lock().map_err(|error| error.to_string())?;
+        if context
+            .overlay_state
+            .as_ref()
+            .is_none_or(|current| current.revision != payload.revision)
+        {
+            return Ok(());
+        }
+        window
+            .emit("dictation-state", payload)
+            .map_err(|error| error.to_string())?;
+        if state == "idle" {
+            #[cfg(windows)]
+            overlay_windows::hide(window.hwnd().map_err(|error| error.to_string())?.0 as isize)?;
+            #[cfg(not(windows))]
+            window.hide().map_err(|error| error.to_string())?;
+        } else {
             #[cfg(windows)]
             overlay_windows::show(window.hwnd().map_err(|e| e.to_string())?.0 as isize)?;
             #[cfg(not(windows))]
@@ -1244,8 +1501,7 @@ pub fn run() {
                         if event.state() == ShortcutState::Pressed
                             && app
                                 .state::<InteractionActiveState>()
-                                .0
-                                .load(Ordering::SeqCst)
+                                .can_cancel()
                             && !app.state::<ShortcutCaptureState>().0.load(Ordering::SeqCst)
                         {
                             background::trigger(app, "cancel-recording");
@@ -1484,9 +1740,13 @@ pub fn run() {
             startup::get_launch_at_login,
             startup::set_launch_at_login,
             correction_monitor::stop_learning_monitor,
+            correction_monitor::get_vocabulary_learning_capability,
             vocabulary::load_vocabulary,
             vocabulary::save_vocabulary,
+            vocabulary::export_vocabulary_csv,
             save_api_key,
+            native_platform,
+            apple_speech_status,
             test_connection,
             transcribe_audio,
             save_settings,
@@ -1507,6 +1767,7 @@ pub fn run() {
             get_phrase_shortcut_status,
             set_overlay_state,
             get_overlay_state,
+            dismiss_overlay,
             text_api::save_text_api_key,
             text_api::test_text_connection,
             text_api::process_text,
@@ -1520,6 +1781,11 @@ pub fn run() {
         .expect("failed to build WithType")
         .run(|app, event| {
             match event {
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                } => show_main(app),
                 // Recovery temporarily destroys every webview. Keep native tray ownership alive.
                 tauri::RunEvent::ExitRequested {
                     code: None, api, ..
@@ -1530,6 +1796,61 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::{FloatingContext, OverlayState};
+
+    #[test]
+    fn only_current_terminal_feedback_can_be_dismissed() {
+        for state in ["done", "error"] {
+            let mut context = FloatingContext {
+                overlay_state: Some(OverlayState {
+                    state: state.into(),
+                    revision: 2,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(context.dismiss_overlay(1).is_none());
+            assert_eq!(context.overlay_state.as_ref().unwrap().state, state);
+            let idle = context.dismiss_overlay(2).unwrap();
+            assert_eq!(idle.state, "idle");
+            assert_eq!(idle.revision, 3);
+            assert!(context.dismiss_overlay(2).is_none());
+        }
+    }
+
+    #[test]
+    fn delayed_feedback_cannot_dismiss_active_recording_or_processing() {
+        for state in ["recording", "processing"] {
+            let mut context = FloatingContext {
+                overlay_state: Some(OverlayState {
+                    state: state.into(),
+                    revision: 2,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(context.dismiss_overlay(2).is_none());
+            assert_eq!(context.overlay_state.as_ref().unwrap().state, state);
+        }
+    }
+
+    #[test]
+    fn idle_visibility_cleanup_does_not_emit_another_state_revision() {
+        let mut context = FloatingContext {
+            overlay_state: Some(OverlayState {
+                state: "idle".into(),
+                revision: 2,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(context.dismiss_overlay(2).unwrap().revision, 2);
+        assert_eq!(context.dismiss_overlay(2).unwrap().revision, 2);
+    }
 }
 
 #[cfg(test)]
@@ -1557,6 +1878,70 @@ mod entrance_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_asr_requests_keep_the_openai_provider() {
+        let request: TranscribeRequest = serde_json::from_value(serde_json::json!({
+            "audioBase64": "", "filename": "test.wav", "endpoint": "https://asr.example/v1", "model": "test"
+        })).unwrap();
+        let config = AsrConfig::new(
+            request.endpoint,
+            request.model,
+            request.provider,
+            request.locale,
+        )
+        .unwrap();
+        assert!(!config.is_apple());
+        assert_eq!(config.locale, "zh-CN");
+        assert!(AsrConfig::new(String::new(), "test".into(), None, None).is_err());
+        assert!(
+            AsrConfig::new("https://asr.example/v1".into(), String::new(), None, None).is_err()
+        );
+    }
+
+    #[test]
+    fn apple_requests_need_no_remote_credentials_and_unknown_providers_fail_closed() {
+        let request: TranscribeRequest = serde_json::from_value(serde_json::json!({
+            "audioBase64": "", "filename": "test.wav", "provider": "apple", "locale": "en-US"
+        }))
+        .unwrap();
+        let config = AsrConfig::new(
+            request.endpoint,
+            request.model,
+            request.provider,
+            request.locale,
+        );
+        if cfg!(target_os = "macos") {
+            let config = config.unwrap();
+            assert!(config.is_apple());
+            assert_eq!(config.locale, "en-US");
+            assert!(config.endpoint.is_empty() && config.model.is_empty());
+        } else {
+            assert!(config.unwrap_err().contains("macOS"));
+        }
+        assert!(AsrConfig::new(
+            "https://asr.example/v1".into(),
+            "test".into(),
+            Some("other".into()),
+            None
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelled_transcription_does_not_reach_a_service() {
+        let config =
+            AsrConfig::new("https://asr.example/v1".into(), "test".into(), None, None).unwrap();
+        let result = transcribe_with_config(
+            Vec::new(),
+            "test.wav".into(),
+            "audio/wav",
+            config,
+            Some(Arc::new(AtomicBool::new(true))),
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "录音已取消");
+    }
 
     /// 这条断言守着两件事：图标别退化成 16×16（模糊的根因），
     /// 以及本机 DLP 加密 .png 之后，内嵌的 .ico 仍是可解码的真字节。

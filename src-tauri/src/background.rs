@@ -276,11 +276,11 @@ pub fn dispatch(app: &AppHandle, action: &str, text: Option<String>) -> Result<(
     if action.starts_with("toggle-")
         && !app
             .state::<crate::InteractionActiveState>()
-            .0
+            .capturing
             .load(std::sync::atomic::Ordering::SeqCst)
     {
         let input_token = format!("input-{}-{}", command.generation, command.id);
-        crate::delivery::prime(&input_token);
+        crate::delivery::prime(&input_token, action == "toggle-ask");
         command.input_token = Some(input_token);
     }
     app.emit_to("main", "voice-action", command)
@@ -318,7 +318,7 @@ fn interrupt(app: &AppHandle, tasks: Vec<String>) {
     app.state::<crate::ShortcutCaptureState>()
         .0
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    let _ = crate::set_interaction_active(app.clone(), false);
+    let _ = crate::set_interaction_active(app.clone(), false, None);
     let _ = crate::set_overlay_state(app.clone(), "idle".into(), None, None, None);
 }
 fn notify_reset(app: &AppHandle, status: &Status) {
@@ -438,14 +438,9 @@ pub fn page_loading(app: &AppHandle) {
         let Ok(mut s) = supervisor.state.lock() else {
             return;
         };
-        if s.phase != Phase::Ready {
+        let Some(tasks) = s.page_loading(supervisor.now()) else {
             return;
-        }
-        let tasks = s.invalidate(
-            Phase::Starting,
-            supervisor.now(),
-            "语音页面已重新载入，中断的录音可重新转写".into(),
-        );
+        };
         (tasks, snapshot(&s))
     };
     interrupt(app, transition.0);

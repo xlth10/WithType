@@ -1,11 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPipeline } from "../src/dictation/pipeline.js";
-import { copyResult, normalizeDelivery, recentResult, needsResultCard } from "../src/dictation/delivery.js";
+import { copyResult, cancelPendingInput, MANUAL_INSERT_DELAY_MS, MANUAL_INSERT_DELAY_SECONDS, normalizeDelivery, recentResult, needsResultCard } from "../src/dictation/delivery.js";
 
 const settings = { autoPaste: true, processingMode: "original", vocabulary: "", autoLearn: false };
 const audio = { bytes: [0], filename: "test.wav", mime: "audio/wav", audioMs: 1000 };
 const copied = { status: "copied", copied: true, pasted: false, message: "已复制" };
+
+test("manual insertion uses a one-second countdown", () => {
+  assert.equal(MANUAL_INSERT_DELAY_SECONDS, 1);
+  assert.equal(MANUAL_INSERT_DELAY_MS, 1000);
+});
+
+test("a replacement action clears the old pending receipt and waits for native cancellation", async () => {
+  const pending = { current: "old-session" }, calls = [];
+  let finish;
+  const cancellation = cancelPendingInput(pending, (name, args) => {
+    calls.push({ name, args });
+    return new Promise(resolve => { finish = resolve; });
+  });
+  assert.equal(pending.current, null, "late old-session receipts must not replace the new action");
+  let started = false;
+  const next = cancellation.then(() => { started = true; });
+  await Promise.resolve();
+  assert.equal(started, false, "the target-selection countdown must wait for native cancellation");
+  assert.deepEqual(calls, [{ name: "cancel_paste", args: { sessionId: "old-session" } }]);
+  finish(); await next;
+  assert.equal(started, true);
+  await cancelPendingInput(pending, () => { throw new Error("nothing left to cancel"); });
+});
 function setup(handlers) {
   const events = [], calls = [];
   const pipeline = createPipeline({ invoke: async (name, args) => {
@@ -21,7 +44,31 @@ test("missing native result and key submission never claim confirmed insertion",
   assert.equal(normalizeDelivery(undefined).status, "retained");
   const sent = normalizeDelivery({ status: "sent", pasted: true, copied: true });
   assert.equal(sent.pasted, false);
-  assert.equal(needsResultCard(sent), true);
+  assert.equal(needsResultCard(sent), false);
+});
+
+test("waiting for the original field preserves pending without claiming input or opening a focusable card", async () => {
+  const { pipeline, events } = setup({ paste_text: () => ({
+    status: "pending", copied: true, pasted: false, reason: "focus_changed",
+    message: "切回原输入框后自动填入（2 分钟内）",
+  }) });
+  const result = await pipeline.complete({ snapshot: pipeline.begin({ intent: "dictation", settings }), audio });
+  assert.equal(result.ok, true);
+  assert.equal(result.delivery.status, "pending");
+  assert.equal(result.pasted, false);
+  assert.equal(events.at(-1).delivery.copied, true);
+  assert.equal(events.at(-1).text, "完整正文");
+  assert.equal(needsResultCard(result.delivery), false);
+});
+
+test("completed paste sends stay quiet while unsent results keep their recovery card", () => {
+  for (const status of ["inserted", "sent"]) {
+    assert.equal(needsResultCard(normalizeDelivery({ status, copied: true })), false, status);
+  }
+  for (const status of ["copied", "retained"]) {
+    assert.equal(needsResultCard(normalizeDelivery({ status })), true, status);
+  }
+  assert.equal(needsResultCard(normalizeDelivery(undefined)), true);
 });
 
 test("unconfirmed paste keeps complete body and provides recovery outcome", async () => {
@@ -31,6 +78,17 @@ test("unconfirmed paste keeps complete body and provides recovery outcome", asyn
   assert.equal(result.pasted, false);
   assert.equal(events.at(-1).delivery.status, "sent");
   assert.equal(events.at(-1).text, "完整正文");
+  assert.equal(needsResultCard(events.at(-1).delivery), false);
+});
+
+test("failed key submission still exposes the full result in a recovery card", async () => {
+  const { pipeline, events } = setup({
+    paste_text: () => ({ status: "copied", copied: true, pasted: false, reason: "send_failed" }),
+  });
+  const result = await pipeline.complete({ snapshot: pipeline.begin({ intent: "dictation", settings }), audio });
+  assert.equal(result.pasted, false);
+  assert.equal(events.at(-1).text, "完整正文");
+  assert.equal(needsResultCard(events.at(-1).delivery), true);
 });
 
 test("paste exception actually attempts copy fallback before reporting failure", async () => {

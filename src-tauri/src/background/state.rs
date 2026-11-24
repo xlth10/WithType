@@ -123,6 +123,19 @@ impl Machine {
         self.dialog_until = None;
         self.tasks.drain().collect()
     }
+    pub fn page_loading(&mut self, now: u64) -> Option<Vec<String>> {
+        // An explicit page reload retries failed resource initialization. It
+        // starts a new generation, never skips the frontend readiness handshake.
+        if self.sleeping || self.locked || !matches!(self.phase, Phase::Ready | Phase::Failed) {
+            return None;
+        }
+        let message = if self.tasks.is_empty() {
+            String::new()
+        } else {
+            "语音页面已重新载入，中断的录音可重新转写".into()
+        };
+        Some(self.invalidate(Phase::Starting, now, message))
+    }
     pub fn recover(&mut self, now: u64, manual: bool) -> Option<Vec<String>> {
         if self.phase == Phase::Stopped || self.sleeping || self.locked {
             return None;
@@ -144,6 +157,8 @@ impl Machine {
         };
         let message = if phase == Phase::Failed {
             "语音输入暂时不可用，请从托盘选择「恢复语音输入」"
+        } else if self.tasks.is_empty() {
+            ""
         } else {
             "语音输入已重新初始化；中断的录音可在历史页面恢复，请重新按快捷键"
         };
@@ -205,17 +220,14 @@ impl Machine {
             if self.phase == Phase::Suspended {
                 return None;
             }
-            Some(self.invalidate(
-                Phase::Suspended,
-                now,
-                "录音已因睡眠或锁屏中断，已有音频保留供恢复".into(),
-            ))
+            let message = if self.tasks.is_empty() {
+                String::new()
+            } else {
+                "录音已因睡眠或锁屏中断，已有音频保留供恢复".into()
+            };
+            Some(self.invalidate(Phase::Suspended, now, message))
         } else {
-            Some(self.invalidate(
-                Phase::Starting,
-                now,
-                "已从睡眠或锁屏恢复，请重新按快捷键录音".into(),
-            ))
+            Some(self.invalidate(Phase::Starting, now, String::new()))
         }
     }
 }
@@ -223,6 +235,64 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn page_reload_recovers_a_failed_controller_only_after_a_new_resource_handshake() {
+        let mut s = Machine::default();
+        let old_generation = s.generation;
+        assert!(s.ready(old_generation, 0));
+        let old_command = s.issue(1).unwrap();
+        assert!(s.track(old_generation, "old-recording".into()));
+        assert_eq!(
+            s.invalidate(Phase::Failed, 2, "历史载入失败：钥匙串超时".into()),
+            vec!["old-recording"]
+        );
+        let failed_generation = s.generation;
+        assert!(!s.ready(failed_generation, 3));
+
+        assert!(s.page_loading(4).is_some());
+        let reloaded_generation = s.generation;
+        assert!(reloaded_generation > failed_generation);
+        assert_eq!(s.phase, Phase::Starting);
+        assert!(!s.message.contains("历史载入失败"));
+        assert!(!s.message.contains("超时"));
+        assert!(!s.track(reloaded_generation, "not-ready-yet".into()));
+        assert!(!s.ready(old_generation, 5));
+        assert!(!s.ready(failed_generation, 5));
+        assert!(!s.track(old_generation, "revived-recording".into()));
+        assert!(!s.claim(old_generation, old_command, 5));
+        assert!(!s.claim(reloaded_generation, old_command, 5));
+
+        assert!(s.ready(reloaded_generation, 6));
+        assert!(s.track(reloaded_generation, "new-recording".into()));
+        assert_eq!(s.tasks.len(), 1);
+        assert!(s.tasks.contains("new-recording"));
+    }
+    #[test]
+    fn page_reload_cannot_unlock_a_suspended_or_stopped_controller() {
+        for sleep in [true, false] {
+            let mut suspended = Machine::default();
+            assert!(suspended.ready(1, 0));
+            suspended.pause(sleep, true, 1).unwrap();
+            let suspended_generation = suspended.generation;
+            assert!(suspended.page_loading(2).is_none());
+            assert_eq!(suspended.generation, suspended_generation);
+            assert_eq!(suspended.phase, Phase::Suspended);
+            assert!(if sleep {
+                suspended.sleeping
+            } else {
+                suspended.locked
+            });
+            assert!(!suspended.ready(suspended_generation, 3));
+        }
+
+        let mut stopped = Machine::default();
+        stopped.invalidate(Phase::Stopped, 1, String::new());
+        let stopped_generation = stopped.generation;
+        assert!(stopped.page_loading(2).is_none());
+        assert_eq!(stopped.generation, stopped_generation);
+        assert_eq!(stopped.phase, Phase::Stopped);
+        assert!(!stopped.ready(stopped_generation, 3));
+    }
     #[test]
     fn startup_is_not_ready_and_claim_is_once_only() {
         let mut s = Machine::default();
@@ -290,6 +360,51 @@ mod tests {
         assert_eq!(s.phase, Phase::Starting);
         assert!(!s.timeout(1_000_001));
         assert!(s.ready(s.generation, 1_000_002));
+    }
+    #[test]
+    fn idle_sleep_lock_and_resume_do_not_create_notices() {
+        let mut s = Machine::default();
+        s.ready(1, 0);
+        assert!(s.pause(true, true, 1).unwrap().is_empty());
+        assert!(s.message.is_empty());
+        s.pause(false, true, 2);
+        s.pause(true, false, 3);
+        s.pause(false, false, 4);
+        assert!(s.message.is_empty());
+        assert!(s.ready(s.generation, 5));
+        assert!(s.message.is_empty());
+    }
+    #[test]
+    fn interrupted_task_is_reported_at_pause_and_resume_is_silent() {
+        let mut s = Machine::default();
+        s.ready(1, 0);
+        s.track(1, "recording".into());
+        assert_eq!(s.pause(false, true, 1).unwrap(), vec!["recording"]);
+        assert!(s.message.contains("中断"));
+        s.pause(false, false, 2);
+        assert!(s.message.is_empty());
+        assert!(s.tasks.is_empty());
+        assert!(s.ready(s.generation, 3));
+    }
+    #[test]
+    fn idle_reinitialization_is_silent_but_failed_recovery_is_actionable() {
+        let mut s = Machine::default();
+        s.ready(1, 0);
+        for now in [1, 2, 3] {
+            s.recover(now, false);
+            assert!(s.message.is_empty());
+        }
+        s.recover(4, false);
+        assert_eq!(s.phase, Phase::Failed);
+        assert!(!s.message.is_empty());
+    }
+    #[test]
+    fn recovery_explains_when_an_active_task_was_interrupted() {
+        let mut s = Machine::default();
+        s.ready(1, 0);
+        s.track(1, "recording".into());
+        assert_eq!(s.recover(1, false).unwrap(), vec!["recording"]);
+        assert!(s.message.contains("中断"));
     }
     #[test]
     fn exit_is_final_even_when_late_messages_arrive() {

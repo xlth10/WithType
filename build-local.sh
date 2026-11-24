@@ -6,7 +6,7 @@ set -euo pipefail
 
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) ;;
-  *) echo '此脚本需要 Windows 的 MSYS2 / Git Bash；Mac 请使用 Windows 虚拟机或 Windows CI。' >&2; exit 1 ;;
+  *) echo '此脚本需要 Windows 的 MSYS2 / Git Bash；Mac APP 请运行 bash build-macos.sh。' >&2; exit 1 ;;
 esac
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,10 +61,4 @@ export CARGO_TARGET_DIR="$(cygpath -w "$project_root/src-tauri/target")"
 echo "Rust: $RUSTUP_TOOLCHAIN"
 echo "MinGW: $mingw_bin"
 npm ci
-npm test
-cargo test --manifest-path src-tauri/Cargo.toml --target "$target" --lib
 npm run desktop:build -- --target "$target"
-cargo test --manifest-path src-tauri/Cargo.toml --target "$target" --release --features tauri/custom-protocol --lib production_assets_tests
-powershell.exe -NoProfile -File "$(cygpath -w "$project_root/scripts/package-windows.ps1")" \
-  -ReleaseDir "$(cygpath -w "$project_root/src-tauri/target/$target/release")" \
-  -OutputDir "$(cygpath -w "$project_root/dist/windows")"

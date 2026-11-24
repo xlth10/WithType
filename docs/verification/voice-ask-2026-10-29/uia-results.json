@@ -1,0 +1,585 @@
+[
+  {
+    "case": "textarea-middle",
+    "capture": {
+      "afterLen": 15,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focusSource": "focused_element",
+      "focused": true,
+      "readLen": 18,
+      "selection": true,
+      "textSource": "focused",
+      "witness": true
+    },
+    "outsideMutation": {
+      "afterLen": 15,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": true,
+      "sameWitness": true
+    },
+    "caretMovement": {
+      "afterLen": 18,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    },
+    "insideMutation": {
+      "afterLen": 23,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": true,
+      "sameWitness": false
+    },
+    "insertion": {
+      "confirmed": true
+    },
+    "switchEditor": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": false,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    }
+  },
+  {
+    "case": "rich-middle",
+    "capture": {
+      "afterLen": 15,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focusSource": "focused_element",
+      "focused": true,
+      "readLen": 18,
+      "selection": true,
+      "textSource": "focused",
+      "witness": true
+    },
+    "outsideMutation": {
+      "afterLen": 15,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": true,
+      "sameWitness": true
+    },
+    "caretMovement": {
+      "afterLen": 18,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    },
+    "insideMutation": {
+      "afterLen": 23,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": true,
+      "sameWitness": false
+    },
+    "insertion": {
+      "confirmed": true
+    },
+    "switchEditor": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": false,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    }
+  },
+  {
+    "case": "untyped-middle",
+    "capture": {
+      "afterLen": 15,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focusSource": "focused_element",
+      "focused": true,
+      "readLen": 18,
+      "selection": true,
+      "textSource": "focused",
+      "witness": true
+    },
+    "outsideMutation": {
+      "afterLen": 15,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": true,
+      "sameWitness": true
+    },
+    "caretMovement": {
+      "afterLen": 18,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    },
+    "insideMutation": {
+      "afterLen": 23,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": true,
+      "sameWitness": false
+    },
+    "insertion": {
+      "confirmed": true
+    },
+    "switchEditor": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": false,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    }
+  },
+  {
+    "case": "textarea-empty",
+    "capture": {
+      "afterLen": 1,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focusSource": "focused_element",
+      "focused": true,
+      "readLen": 0,
+      "selection": true,
+      "textSource": "focused",
+      "witness": true
+    },
+    "outsideMutation": {
+      "afterLen": 1,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": true,
+      "sameWitness": true
+    },
+    "caretMovement": {
+      "afterLen": 1,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": true,
+      "sameWitness": true
+    },
+    "insideMutation": {
+      "afterLen": 8,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": true,
+      "sameWitness": false
+    },
+    "insertion": {
+      "confirmed": false
+    },
+    "switchEditor": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": false,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    }
+  },
+  {
+    "case": "rich-empty",
+    "capture": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focusSource": "focused_element",
+      "focused": true,
+      "readLen": 0,
+      "selection": false,
+      "textSource": "focused",
+      "witness": false
+    },
+    "outsideMutation": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": null,
+      "sameWitness": true
+    },
+    "caretMovement": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": null,
+      "sameWitness": true
+    },
+    "insideMutation": {
+      "afterLen": 7,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": null,
+      "sameWitness": false
+    },
+    "insertion": {
+      "confirmed": false
+    },
+    "switchEditor": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": false,
+      "sameContent": true,
+      "sameSelection": null,
+      "sameWitness": true
+    }
+  },
+  {
+    "case": "rich-start",
+    "capture": {
+      "afterLen": 18,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focusSource": "focused_element",
+      "focused": true,
+      "readLen": 18,
+      "selection": true,
+      "textSource": "focused",
+      "witness": true
+    },
+    "outsideMutation": {
+      "afterLen": 18,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": true,
+      "sameWitness": true
+    },
+    "caretMovement": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    },
+    "insideMutation": {
+      "afterLen": 26,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": true,
+      "sameWitness": false
+    },
+    "insertion": {
+      "confirmed": true
+    },
+    "switchEditor": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": false,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    }
+  },
+  {
+    "case": "rich-end",
+    "capture": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focusSource": "focused_element",
+      "focused": true,
+      "readLen": 18,
+      "selection": true,
+      "textSource": "focused",
+      "witness": false
+    },
+    "outsideMutation": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": true,
+      "sameWitness": true
+    },
+    "caretMovement": {
+      "afterLen": 18,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": false,
+      "sameWitness": false
+    },
+    "insideMutation": {
+      "afterLen": 8,
+      "beforeLen": 18,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": true,
+      "sameWitness": false
+    },
+    "insertion": {
+      "confirmed": false
+    },
+    "switchEditor": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": false,
+      "sameContent": true,
+      "sameSelection": false,
+      "sameWitness": true
+    }
+  },
+  {
+    "case": "rich-selection",
+    "capture": {
+      "afterLen": 10,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focusSource": "focused_element",
+      "focused": true,
+      "readLen": 18,
+      "selection": true,
+      "textSource": "focused",
+      "witness": true
+    },
+    "outsideMutation": {
+      "afterLen": 10,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": true,
+      "sameWitness": true
+    },
+    "caretMovement": {
+      "afterLen": 18,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    },
+    "insideMutation": {
+      "afterLen": 18,
+      "beforeLen": 3,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": true,
+      "sameWitness": false
+    },
+    "insertion": {
+      "confirmed": true
+    },
+    "switchEditor": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": false,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    }
+  },
+  {
+    "case": "textarea-unicode",
+    "capture": {
+      "afterLen": 6,
+      "beforeLen": 10,
+      "editability": "Writable",
+      "focusSource": "focused_element",
+      "focused": true,
+      "readLen": 6,
+      "selection": true,
+      "textSource": "focused",
+      "witness": true
+    },
+    "outsideMutation": {
+      "afterLen": 6,
+      "beforeLen": 10,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": true,
+      "sameWitness": true
+    },
+    "caretMovement": {
+      "afterLen": 16,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    },
+    "insideMutation": {
+      "afterLen": 14,
+      "beforeLen": 10,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": true,
+      "sameWitness": false
+    },
+    "insertion": {
+      "confirmed": true
+    },
+    "switchEditor": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": false,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    }
+  },
+  {
+    "case": "rich-unicode",
+    "capture": {
+      "afterLen": 6,
+      "beforeLen": 10,
+      "editability": "Writable",
+      "focusSource": "focused_element",
+      "focused": true,
+      "readLen": 6,
+      "selection": true,
+      "textSource": "focused",
+      "witness": true
+    },
+    "outsideMutation": {
+      "afterLen": 6,
+      "beforeLen": 10,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": true,
+      "sameSelection": true,
+      "sameWitness": true
+    },
+    "caretMovement": {
+      "afterLen": 16,
+      "beforeLen": 0,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    },
+    "insideMutation": {
+      "afterLen": 14,
+      "beforeLen": 10,
+      "editability": "Writable",
+      "focused": true,
+      "sameContent": false,
+      "sameSelection": true,
+      "sameWitness": false
+    },
+    "insertion": {
+      "confirmed": true
+    },
+    "switchEditor": {
+      "afterLen": null,
+      "beforeLen": null,
+      "editability": "Writable",
+      "focused": false,
+      "sameContent": false,
+      "sameSelection": false,
+      "sameWitness": false
+    }
+  },
+  {
+    "case": "selected-unicode",
+    "status": "selected",
+    "exactText": true,
+    "utf16Length": 17
+  },
+  {
+    "case": "readonly-textarea",
+    "status": "selected",
+    "exactText": true,
+    "utf16Length": 19
+  },
+  {
+    "case": "empty-selection",
+    "status": "empty",
+    "exactText": false,
+    "utf16Length": 0
+  },
+  {
+    "case": "whitespace-selection",
+    "status": "empty",
+    "exactText": false,
+    "utf16Length": 0
+  },
+  {
+    "case": "limit-utf16",
+    "status": "selected",
+    "exactText": true,
+    "utf16Length": 12000
+  },
+  {
+    "case": "oversize-utf16",
+    "status": "too_long",
+    "exactText": false,
+    "utf16Length": 0
+  },
+  {
+    "case": "readonly-article",
+    "status": "selected",
+    "exactText": true
+  },
+  {
+    "case": "selection-focus-changed",
+    "status": "focus_changed"
+  },
+  {
+    "case": "selection-timeout",
+    "status": "timeout"
+  },
+  {
+    "case": "password-selection",
+    "status": "protected"
+  }
+]

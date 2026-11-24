@@ -1,5 +1,6 @@
 import { BRAND } from "../ui/brand.js";
 import { normalizeWelcomeText } from "../ui/welcome.js";
+import { DEFAULT_APPLE_SPEECH_LOCALE, normalizeAppleSpeechLocale, resolveAsrProvider } from "../dictation/asrProvider.js";
 
 // 配置的默认值、归一化与旧版本迁移。
 // 只做纯函数变换，不读写任何存储；谁持久化由调用方决定。
@@ -42,6 +43,8 @@ export const ACTION_TYPES = ["translate", "skill", "command"];
 
 export const DEFAULT_SETTINGS = {
   welcomeText: BRAND.welcome,
+  asrProvider: "openai",
+  appleSpeechLocale: DEFAULT_APPLE_SPEECH_LOCALE,
   asrEndpoint: "",
   asrModel: "Qwen/Qwen3-ASR-1.7B",
   audioDeviceId: "",
@@ -73,7 +76,6 @@ export const DEFAULT_SETTINGS = {
   // bearer = 走 Authorization 头；none = 私有内网服务显式声明不需要认证。
   textAuthMode: "bearer",
   selectedSkillId: "",
-  autoIntent: false,
 };
 
 // 旧版 settings.mode 只有这四项，且 translate 在界面上一直禁用、没有实现。
@@ -108,7 +110,7 @@ function asBoolean(value, fallback) {
  *
  * 返回 { settings, notices }：notices 是需要展示给用户的迁移提示。
  */
-export function normalizeSettings(raw) {
+export function normalizeSettings(raw, nativePlatform = "") {
   const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const notices = [];
 
@@ -151,7 +153,7 @@ export function normalizeSettings(raw) {
     notices.push("快捷短语与其他入口的快捷键冲突，已解除短语绑定，内容仍然保留。");
   }
   if (legacyCommand) {
-    notices.push("旧版语音指令已迁移为第三个快捷键的动作；可在快捷键页改为翻译或写法。");
+    notices.push("旧版语音指令已迁移为第三个快捷键的动作；可在快捷键页改为翻译或按模板整理。");
   }
 
   const used = [shortcut, askShortcut, actionShortcut].map(shortcutKey);
@@ -167,10 +169,20 @@ export function normalizeSettings(raw) {
   }
 
   const textAuthMode = source.textAuthMode === "none" ? "none" : "bearer";
+  let asrProvider = resolveAsrProvider(source, nativePlatform);
+  if (nativePlatform === "macos" && asrProvider === "openai" && !asString(source.asrEndpoint, "").trim()) {
+    asrProvider = "apple";
+  }
+  if (nativePlatform === "windows" && asrProvider === "apple") {
+    asrProvider = "openai";
+    notices.push("Windows 已使用原有语音服务配置，Apple 系统识别仅在 Mac 可用。");
+  }
 
   return {
     settings: {
       welcomeText: normalizeWelcomeText(source.welcomeText),
+      asrProvider,
+      appleSpeechLocale: normalizeAppleSpeechLocale(source.appleSpeechLocale),
       asrEndpoint: asString(source.asrEndpoint, DEFAULT_SETTINGS.asrEndpoint).trim(),
       asrModel: asString(source.asrModel, DEFAULT_SETTINGS.asrModel).trim(),
       audioDeviceId: asString(source.audioDeviceId, DEFAULT_SETTINGS.audioDeviceId),
@@ -202,7 +214,6 @@ export function normalizeSettings(raw) {
       textIncremental: asBoolean(source.textIncremental, DEFAULT_SETTINGS.textIncremental),
       textAuthMode,
       selectedSkillId: asString(source.selectedSkillId, DEFAULT_SETTINGS.selectedSkillId),
-      autoIntent: asBoolean(source.autoIntent, DEFAULT_SETTINGS.autoIntent),
     },
     notices,
   };

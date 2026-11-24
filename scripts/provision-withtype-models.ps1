@@ -8,12 +8,43 @@ param(
     [string]$AsrCredentialTarget = 'qwen-asr-api-key.app.typefree.windows.unofficial',
     [string]$TextCredentialTarget = 'text-model-api-key.app.typefree.windows.unofficial',
 
+    [string]$DiagnosticPath = '',
+
+    [string]$CredentialWriterPath = '',
+
     [switch]$SkipCredentials,
     [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+$stage = 'profile'
+$failureCode = 10
+trap {
+    # Exception messages and PowerShell error records can contain API keys.
+    # Record only fixed stage names, exception types and numeric system codes.
+    $failureException = $_.Exception
+    try {
+        $diagnostic = "stage=$stage; exit=$failureCode; exception=$($failureException.GetType().FullName); hresult=$($failureException.HResult); powershell=$($PSVersionTable.PSVersion); language=$($ExecutionContext.SessionState.LanguageMode); bitness=$([IntPtr]::Size * 8)"
+        for ($depth = 0; $null -ne $failureException -and $depth -lt 8; $depth++) {
+            if ($failureException -is [ComponentModel.Win32Exception]) {
+                $diagnostic += "; native=$($failureException.NativeErrorCode)"
+                break
+            }
+            $failureException = $failureException.InnerException
+        }
+        if (-not [string]::IsNullOrWhiteSpace($DiagnosticPath)) {
+            $diagnosticDirectory = Split-Path -Parent $DiagnosticPath
+            [IO.Directory]::CreateDirectory($diagnosticDirectory) | Out-Null
+            [IO.File]::WriteAllText($DiagnosticPath, $diagnostic, [Text.UTF8Encoding]::new($false))
+        }
+    } catch {
+        # Keep the stage exit code even if diagnostics cannot be saved.
+    }
+    [Console]::Error.WriteLine("WithType model import failed (stage=$stage; exit=$failureCode).")
+    exit $failureCode
+}
 
 foreach ($target in @($AsrCredentialTarget, $TextCredentialTarget)) {
     if ([string]::IsNullOrWhiteSpace($target) -or $target.Contains("`r") -or $target.Contains("`n")) {
@@ -78,6 +109,8 @@ if ($textTimeoutMs -lt 3000 -or $textTimeoutMs -gt 300000) {
     throw "Profile field 'textTimeoutMs' must be between 3000 and 300000."
 }
 
+$stage = 'settings-read'
+$failureCode = 20
 $settings = [ordered]@{}
 if (Test-Path -LiteralPath $SettingsPath -PathType Leaf) {
     try {
@@ -105,67 +138,23 @@ if ($DryRun) {
 }
 
 if (-not $SkipCredentials) {
-    Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public static class WithTypeCredentialWriter
-{
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct CREDENTIAL
-    {
-        public UInt32 Flags;
-        public UInt32 Type;
-        [MarshalAs(UnmanagedType.LPWStr)] public string TargetName;
-        [MarshalAs(UnmanagedType.LPWStr)] public string Comment;
-        public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
-        public UInt32 CredentialBlobSize;
-        public IntPtr CredentialBlob;
-        public UInt32 Persist;
-        public UInt32 AttributeCount;
-        public IntPtr Attributes;
-        [MarshalAs(UnmanagedType.LPWStr)] public string TargetAlias;
-        [MarshalAs(UnmanagedType.LPWStr)] public string UserName;
+    $stage = 'credentials-initialize'
+    $failureCode = 30
+    if ([string]::IsNullOrWhiteSpace($CredentialWriterPath)) {
+        $CredentialWriterPath = Join-Path $PSScriptRoot 'WithTypeCredentialWriter.dll'
     }
+    Add-Type -LiteralPath $CredentialWriterPath
 
-    [DllImport("advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CredWrite(ref CREDENTIAL credential, UInt32 flags);
-
-    public static void Write(string target, string userName, string secret)
-    {
-        byte[] bytes = Encoding.Unicode.GetBytes(secret);
-        if (bytes.Length > 512) throw new ArgumentException("Credential is too long.");
-        IntPtr blob = Marshal.AllocHGlobal(bytes.Length);
-        try
-        {
-            Marshal.Copy(bytes, 0, blob, bytes.Length);
-            var credential = new CREDENTIAL {
-                Type = 1,
-                TargetName = target,
-                Comment = "WithType model API key",
-                CredentialBlobSize = (UInt32)bytes.Length,
-                CredentialBlob = blob,
-                Persist = 2,
-                UserName = userName
-            };
-            if (!CredWrite(ref credential, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
-        }
-        finally
-        {
-            for (int index = 0; index < bytes.Length; index++) Marshal.WriteByte(blob, index, 0);
-            Array.Clear(bytes, 0, bytes.Length);
-            Marshal.FreeHGlobal(blob);
-        }
-    }
-}
-'@
-
+    $stage = 'credentials-asr'
+    $failureCode = 31
     [WithTypeCredentialWriter]::Write($AsrCredentialTarget, 'qwen-asr-api-key', $asrApiKey)
+    $stage = 'credentials-text'
+    $failureCode = 32
     [WithTypeCredentialWriter]::Write($TextCredentialTarget, 'text-model-api-key', $textApiKey)
 }
 
+$stage = 'settings-write'
+$failureCode = 40
 $directory = Split-Path -Parent $SettingsPath
 if ([string]::IsNullOrWhiteSpace($directory)) { throw 'SettingsPath must include a directory.' }
 [IO.Directory]::CreateDirectory($directory) | Out-Null

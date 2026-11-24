@@ -129,7 +129,7 @@ export function TextSettings({ settings, setSettings, invoke, onNotice, previewM
               onChange={(event) => patch({ textModel: event.target.value })}
             />
           </Field>
-          <Field label="快速模型（可选）" hint="普通智能整理、翻译与意图判断优先使用；模板整理使用主模型。留空时使用主模型。">
+          <Field label="快速模型（可选）" hint="语音整理和翻译优先使用；随心问与模板使用主模型。留空时使用主模型。">
             <input value={settings.textFastModel || ""} onChange={(event) => patch({ textFastModel: event.target.value })} />
           </Field>
           <Field label="备用模型（可选）" hint="用逗号分隔。失败时按顺序尝试，共享本次整理的总等待预算。">
@@ -174,7 +174,7 @@ export function TextSettings({ settings, setSettings, invoke, onNotice, previewM
               <option value="on">开启</option><option value="off">关闭</option>
             </select>
           </Field>
-          <Field label="录音期间提前整理" hint="仅普通智能整理生效，会增加文字请求；自动意图判断开启时不使用。">
+          <Field label="录音期间提前整理" hint="仅语音输入的自动整理模式生效，会增加文字请求。">
             <select value={settings.textIncremental ? "on" : "off"} onChange={(event) => patch({ textIncremental: event.target.value === "on" })}>
               <option value="off">关闭</option><option value="on">开启</option>
             </select>

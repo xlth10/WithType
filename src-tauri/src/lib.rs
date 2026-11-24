@@ -100,7 +100,30 @@ struct ShortcutRegistry(Mutex<RegisteredShortcuts>);
 #[derive(Default)]
 struct ShortcutCaptureState(AtomicBool);
 #[derive(Default)]
-struct InteractionActiveState(AtomicBool);
+struct InteractionActiveState {
+    capturing: AtomicBool,
+    waiting: AtomicBool,
+}
+impl InteractionActiveState {
+    fn can_cancel(&self) -> bool {
+        self.capturing.load(Ordering::SeqCst) || self.waiting.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+    #[test]
+    fn pending_can_be_cancelled_without_becoming_an_active_recording() {
+        let state = InteractionActiveState::default();
+        assert!(!state.can_cancel());
+        state.waiting.store(true, Ordering::SeqCst);
+        assert!(state.can_cancel());
+        assert!(!state.capturing.load(Ordering::SeqCst));
+        state.waiting.store(false, Ordering::SeqCst);
+        assert!(!state.can_cancel());
+    }
+}
 
 #[derive(Default, Clone)]
 struct RegisteredShortcuts {
@@ -267,6 +290,8 @@ struct AnswerCardData {
     status: Option<String>,
     message: Option<String>,
     streaming: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<delivery::SelectionContext>,
 }
 
 /// 把配置里的字符串和插件回调拿到的 Shortcut 对比。
@@ -461,6 +486,7 @@ fn show_answer_card(
     kind: Option<String>,
     title: Option<String>,
     error: Option<String>,
+    reference: Option<delivery::SelectionContext>,
 ) -> Result<(), String> {
     let card = AnswerCardData {
         question,
@@ -472,6 +498,7 @@ fn show_answer_card(
         status: None,
         message: None,
         streaming: streaming.unwrap_or(false),
+        reference: reference.map(delivery::SelectionContext::normalized),
     };
     present_card(app, card)
 }
@@ -496,6 +523,7 @@ fn show_delivery_card(
             status: Some(status),
             message: Some(message),
             streaming: false,
+            reference: None,
         },
     )
 }
@@ -987,13 +1015,16 @@ fn insert_quick_phrase(app: &AppHandle) {
             #[cfg(any(windows, target_os = "macos"))]
             {
                 let id = format!("phrase-{:?}", Instant::now());
-                delivery::capture(&id)?;
+                delivery::capture_phrase(&id)?;
                 #[cfg(windows)]
                 wait_for_phrase_keys(target)?;
                 correction_monitor::stop_learning_monitor();
                 let result = delivery::deliver(phrase.text, id, true, app.clone(), false)?;
-                if !result.pasted {
+                if !matches!(result.status.as_str(), "inserted" | "sent") {
                     return Err(result.message);
+                }
+                if result.status == "sent" {
+                    return Ok("已发送短语，请确认输入".into());
                 }
                 Ok(format!(
                     "已填入{}",
@@ -1023,11 +1054,14 @@ async fn capture_input_target(
     app: AppHandle,
     session_id: String,
     input_token: Option<String>,
+    include_selection: Option<bool>,
 ) -> Result<delivery::CaptureInfo, String> {
     background::require_task(&app, &session_id)?;
-    tauri::async_runtime::spawn_blocking(move || delivery::capture_target(&session_id, input_token))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        delivery::capture_target(&session_id, input_token, include_selection.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1173,19 +1207,19 @@ fn set_shortcut_capture_active(app: AppHandle, active: bool) {
 }
 
 #[tauri::command]
-fn set_interaction_active(app: AppHandle, active: bool) -> Result<(), String> {
-    let previous = app
-        .state::<InteractionActiveState>()
-        .0
-        .swap(active, Ordering::SeqCst);
-    if previous == active {
+fn set_interaction_active(app: AppHandle, active: bool, waiting: Option<bool>) -> Result<(), String> {
+    let state = app.state::<InteractionActiveState>();
+    let previous = state.can_cancel();
+    state.capturing.store(active, Ordering::SeqCst);
+    state.waiting.store(waiting.unwrap_or(false), Ordering::SeqCst);
+    let can_cancel = state.can_cancel();
+    if previous == can_cancel {
         return Ok(());
     }
-    if active {
+    if can_cancel {
         if let Err(error) = app.global_shortcut().register("Escape") {
-            app.state::<InteractionActiveState>()
-                .0
-                .store(false, Ordering::SeqCst);
+            state.capturing.store(false, Ordering::SeqCst);
+            state.waiting.store(false, Ordering::SeqCst);
             return Err(error.to_string());
         }
         Ok(())
@@ -1467,8 +1501,7 @@ pub fn run() {
                         if event.state() == ShortcutState::Pressed
                             && app
                                 .state::<InteractionActiveState>()
-                                .0
-                                .load(Ordering::SeqCst)
+                                .can_cancel()
                             && !app.state::<ShortcutCaptureState>().0.load(Ordering::SeqCst)
                         {
                             background::trigger(app, "cancel-recording");

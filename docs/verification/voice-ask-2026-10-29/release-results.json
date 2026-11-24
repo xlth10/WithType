@@ -1,0 +1,34 @@
+{
+  "verification": {
+    "checks": [
+      "unit-tests",
+      "appearance",
+      "installer-integration",
+      "archive-checksums"
+    ],
+    "verifiedAt": "2026-10-29T03:49:02.5711650Z",
+    "passed": true
+  },
+  "editions": {
+    "public": {
+      "sourceMatches": true,
+      "installerMatches": true,
+      "archiveMatches": true
+    },
+    "private": {
+      "sourceMatches": true,
+      "installerMatches": true,
+      "archiveMatches": true
+    }
+  },
+  "stagingClean": true,
+  "tests": {
+    "frontend": 351,
+    "rust": 114,
+    "rustIgnored": 1,
+    "installer": 5,
+    "uia": 20,
+    "modelFixtures": 6,
+    "ui": 5
+  }
+}

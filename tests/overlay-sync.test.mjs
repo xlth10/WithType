@@ -101,3 +101,20 @@ test("old HUD feedback cannot dismiss a new recording or another completion", as
   t.mock.timers.tick(5000);
   assert.deepEqual(dismissed, [4]);
 });
+
+test("pending input remains visible until native completion or cancellation", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls = [];
+  const connection = connectOverlay({
+    listen: async () => () => {},
+    invoke: async (name) => {
+      calls.push(name);
+      return { state: "pending", phase: "pending", revision: 12 };
+    },
+    onState: () => {}, onLevel: () => {},
+  });
+  await connection.ready;
+  t.mock.timers.tick(120000);
+  assert.deepEqual(calls, ["get_overlay_state"]);
+  connection.dispose();
+});

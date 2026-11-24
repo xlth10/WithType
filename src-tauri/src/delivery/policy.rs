@@ -50,6 +50,35 @@ pub(crate) fn may_paste(value: Editability, compatible_edit: bool) -> bool {
     value == Editability::Writable || (value == Editability::Unknown && compatible_edit)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasteKeys { CtrlV, CtrlShiftV }
+
+pub(crate) fn terminal_paste(class: &str) -> Option<PasteKeys> {
+    match class {
+        "ConsoleWindowClass" => Some(PasteKeys::CtrlV),
+        "CASCADIA_HOSTING_WINDOW_CLASS" => Some(PasteKeys::CtrlShiftV),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PendingAction { Wait, Deliver, Finish(Reason) }
+
+pub(crate) fn pending_action(
+    cancelled: bool, expired: bool, same_clipboard: bool,
+    validation: Result<(), Reason>, modifiers: bool,
+) -> PendingAction {
+    if cancelled { PendingAction::Finish(Reason::Cancelled) }
+    else if expired { PendingAction::Finish(Reason::DeliveryTimeout) }
+    else if !same_clipboard { PendingAction::Finish(Reason::ClipboardChanged) }
+    else { match validation {
+        Err(Reason::FocusChanged) => PendingAction::Wait,
+        Err(reason) => PendingAction::Finish(reason),
+        Ok(()) if modifiers => PendingAction::Wait,
+        Ok(()) => PendingAction::Deliver,
+    } }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
@@ -131,6 +160,32 @@ impl TextWitness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_delivery_waits_for_original_focus_and_modifier_release() {
+        assert_eq!(pending_action(false, false, true, Err(Reason::FocusChanged), false), PendingAction::Wait);
+        assert_eq!(pending_action(false, false, true, Ok(()), true), PendingAction::Wait);
+        assert_eq!(pending_action(false, false, true, Ok(()), false), PendingAction::Deliver);
+    }
+
+    #[test]
+    fn deferred_delivery_stops_when_cancelled_expired_or_clipboard_replaced() {
+        assert_eq!(pending_action(true, false, true, Ok(()), false), PendingAction::Finish(Reason::Cancelled));
+        assert_eq!(pending_action(false, true, true, Ok(()), false), PendingAction::Finish(Reason::DeliveryTimeout));
+        assert_eq!(pending_action(false, false, false, Ok(()), false), PendingAction::Finish(Reason::ClipboardChanged));
+        for reason in [Reason::SelectionChanged, Reason::ContentChanged, Reason::Password, Reason::ReadOnly] {
+            assert_eq!(pending_action(false, false, true, Err(reason), false), PendingAction::Finish(reason));
+        }
+    }
+
+    #[test]
+    fn terminal_paste_uses_host_shortcuts_and_never_enter() {
+        assert_eq!(terminal_paste("ConsoleWindowClass"), Some(PasteKeys::CtrlV));
+        assert_eq!(terminal_paste("CASCADIA_HOSTING_WINDOW_CLASS"), Some(PasteKeys::CtrlShiftV));
+        for class in ["Chrome_WidgetWin_1", "Edit", "STATIC", ""] {
+            assert_eq!(terminal_paste(class), None);
+        }
+    }
 
     #[test]
     fn unsupported_read_only_is_unknown_and_explicit_read_only_always_wins() {

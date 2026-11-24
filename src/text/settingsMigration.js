@@ -76,7 +76,6 @@ export const DEFAULT_SETTINGS = {
   // bearer = 走 Authorization 头；none = 私有内网服务显式声明不需要认证。
   textAuthMode: "bearer",
   selectedSkillId: "",
-  autoIntent: false,
 };
 
 // 旧版 settings.mode 只有这四项，且 translate 在界面上一直禁用、没有实现。
@@ -215,7 +214,6 @@ export function normalizeSettings(raw, nativePlatform = "") {
       textIncremental: asBoolean(source.textIncremental, DEFAULT_SETTINGS.textIncremental),
       textAuthMode,
       selectedSkillId: asString(source.selectedSkillId, DEFAULT_SETTINGS.selectedSkillId),
-      autoIntent: asBoolean(source.autoIntent, DEFAULT_SETTINGS.autoIntent),
     },
     notices,
   };

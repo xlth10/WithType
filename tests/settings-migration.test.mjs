@@ -22,7 +22,7 @@ import {
 test("新安装默认自动整理，旧配置仍按迁移规则保留", () => {
   assert.equal(DEFAULT_PROCESSING_MODE, "smart");
   assert.equal(DEFAULT_SETTINGS.processingMode, "smart");
-  assert.equal(DEFAULT_SETTINGS.autoIntent, false);
+  assert.equal(Object.hasOwn(DEFAULT_SETTINGS, "autoIntent"), false);
   assert.equal(normalizeSettings({}).settings.processingMode, "smart");
   assert.equal(normalizeSettings(null).settings.processingMode, "smart");
 });

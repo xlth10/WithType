@@ -18,10 +18,14 @@ use windows_sys::Win32::{
             KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
         },
         WindowsAndMessaging::{
-            GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+            GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsWindow, GUITHREADINFO,
         },
     },
 };
+
+#[cfg(test)]
+#[path = "desktop_tests.rs"]
+mod desktop_tests;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Focus {
@@ -70,6 +74,13 @@ fn same_focus(initial: Option<Focus>) -> bool {
 
 const CAPTURE_BUDGET: Duration = Duration::from_millis(1200);
 const TARGET_WAIT: Duration = Duration::from_millis(1800);
+const RESUME_WAIT: Duration = Duration::from_secs(120);
+
+fn terminal_keys(focus: Focus) -> Option<policy::PasteKeys> {
+    let mut class = [0u16; 256];
+    let len = unsafe { GetClassNameW(focus.window as _, class.as_mut_ptr(), class.len() as i32) };
+    policy::terminal_paste(&String::from_utf16_lossy(&class[..len.max(0) as usize]))
+}
 
 fn system_caret() -> Option<Rect> {
     unsafe {
@@ -124,6 +135,7 @@ struct Target {
     clipboard_seq: u32,
     capture: CaptureInfo,
     created: Instant,
+    terminal: Option<policy::PasteKeys>,
 }
 impl Target {
     fn capture(
@@ -131,6 +143,8 @@ impl Target {
         start: Option<Focus>,
         created: Instant,
         expires: Instant,
+        include_selection: bool,
+        allow_terminal: bool,
     ) -> Self {
         let started = Instant::now();
         let mut reason = Reason::Ready;
@@ -142,6 +156,20 @@ impl Target {
             text_source: None,
             hresult: None,
         });
+        // Console output is exposed as a read-only document, even while its
+        // command line accepts input. Only known native terminal hosts qualify.
+        let terminal = start.filter(|s| s.pid != std::process::id() && same_focus(start))
+            .and_then(terminal_keys).filter(|_| allow_terminal && !include_selection);
+        if terminal.is_some() {
+            if let Some(identity) = &mut identity {
+                identity.focus_source = Some("native_terminal");
+                identity.text_source = Some("terminal_paste");
+            }
+            let mut capture = CaptureInfo::new(Reason::Compatibility, started.elapsed().as_millis() as u64);
+            capture.target = identity;
+            return Self { focus: start, before: None, selection: None, field: None,
+                witness: None, clipboard_seq, capture, created, terminal };
+        }
         let mut field = if Instant::now() >= expires {
             reason = Reason::CaptureTimeout;
             None
@@ -174,6 +202,35 @@ impl Target {
             reason = Reason::NoFocus;
             None
         };
+        if include_selection {
+            let mut context = field.as_ref()
+                .map(|f| f.read_selection(expires))
+                .unwrap_or_else(|| SelectionContext::from_reason(reason));
+            if Instant::now() >= expires {
+                reason = Reason::CaptureTimeout;
+                context = SelectionContext::from_reason(reason);
+            } else if start.is_some() && !same_focus(start) {
+                reason = Reason::FocusChanged;
+                context = SelectionContext::from_reason(reason);
+            }
+            let mut capture = CaptureInfo::new(reason, started.elapsed().as_millis() as u64);
+            capture.queue_ms = started.saturating_duration_since(created).as_millis() as u64;
+            capture.target = identity;
+            capture.selection = Some(context);
+            // Asking has no pending paste. Release COM objects immediately;
+            // only the one-use reference snapshot waits for renderer adoption.
+            return Self {
+                focus: start,
+                before: None,
+                selection: None,
+                field: None,
+                witness: None,
+                clipboard_seq,
+                capture,
+                created,
+                terminal: None,
+            };
+        }
         let mut selection = field
             .as_ref()
             .filter(|_| Instant::now() < expires)
@@ -225,6 +282,7 @@ impl Target {
             clipboard_seq,
             capture,
             created,
+            terminal: None,
         }
     }
     fn missing() -> Self {
@@ -237,17 +295,25 @@ impl Target {
             clipboard_seq: unsafe { GetClipboardSequenceNumber() },
             capture: CaptureInfo::new(Reason::CaptureMissing, 0),
             created: Instant::now(),
+            terminal: None,
         }
     }
     fn validate(&mut self) -> Result<(), Reason> {
+        if let Some(keys) = self.terminal {
+            return if same_focus(self.focus) && self.focus.and_then(terminal_keys) == Some(keys) {
+                Ok(())
+            } else { Err(Reason::FocusChanged) };
+        }
         if self.field.is_none() {
             return Err(self.capture.reason);
         }
         if !same_focus(self.focus) {
+            crate::debug_log("input validation rejected: stage=native_focus");
             return Err(Reason::FocusChanged);
         }
         let field = self.field.as_mut().ok_or(Reason::ProviderUnsupported)?;
         if !field.is_focused() && !field.rebind_native_edit() {
+            crate::debug_log("input validation rejected: stage=uia_focus");
             return Err(Reason::FocusChanged);
         }
         field.guarded()?;
@@ -273,10 +339,19 @@ impl Target {
             .as_ref()
             .is_some_and(|range| !field.selection_matches(range))
         {
+            crate::debug_log("input validation rejected: stage=selection");
             return Err(Reason::SelectionChanged);
         }
         if let Some(witness) = &self.witness {
-            if field.witness(256).as_ref() != Some(witness) {
+            let now = field.witness(256);
+            if now.as_ref() != Some(witness) {
+                crate::debug_log(&format!(
+                    "input validation rejected: stage=witness readable={} before_changed={} selected_changed={} after_changed={}",
+                    now.is_some(),
+                    now.as_ref().is_some_and(|v| v.before != witness.before),
+                    now.as_ref().is_some_and(|v| v.selected != witness.selected),
+                    now.as_ref().is_some_and(|v| v.after != witness.after),
+                ));
                 return Err(Reason::ContentChanged);
             }
         } else if self
@@ -284,12 +359,17 @@ impl Target {
             .as_ref()
             .is_some_and(|text| field.read().as_ref() != Some(text))
         {
+            crate::debug_log("input validation rejected: stage=field_content");
             return Err(Reason::ContentChanged);
         }
         if !same_focus(self.focus) {
             return Err(Reason::FocusChanged);
         }
         Ok(())
+    }
+    fn can_wait(&self) -> bool {
+        self.field.is_some() && (self.witness.is_some() || self.before.is_some())
+            && matches!(self.capture.reason, Reason::Ready | Reason::Compatibility)
     }
     fn confirms(&self, text: &str) -> bool {
         if !same_focus(self.focus) {
@@ -322,6 +402,65 @@ impl Target {
     }
 }
 
+struct Pending {
+    text: String,
+    id: String,
+    target: Option<Target>,
+    flag: Arc<AtomicBool>,
+    app: tauri::AppHandle,
+    learn: bool,
+    expires: Instant,
+}
+impl Pending {
+    fn publish(&self, result: Delivery) {
+        use tauri::Emitter;
+        let _ = self.app.emit_to("main", "input-delivery-result",
+            serde_json::json!({ "sessionId": self.id, "delivery": result }));
+    }
+    fn finish(&self, reason: Reason) {
+        let still_copied = self.target.as_ref().is_some_and(|t| unsafe { GetClipboardSequenceNumber() } == t.clipboard_seq);
+        let mut result = if still_copied { copied_for(reason) } else { retained_for(reason) };
+        if reason == Reason::ClipboardChanged {
+            result.message = "剪贴板已更新，已取消自动填入；正文保留在历史记录中".into();
+        }
+        if reason == Reason::DeliveryTimeout && still_copied {
+            result.message = "等待输入已超时，正文已复制，可以粘贴".into();
+        }
+        record(&self.id, "resume", reason, 0, 0);
+        self.publish(result);
+    }
+}
+fn cancel_pending(pending: &mut Option<Pending>) {
+    if let Some(old) = pending.take() { old.finish(Reason::Cancelled); }
+}
+fn poll_pending(slot: &mut Option<Pending>) {
+    let Some(pending) = slot.as_mut() else { return; };
+    let cancelled = pending.flag.load(Ordering::SeqCst);
+    let expired = Instant::now() >= pending.expires;
+    let clipboard = pending.target.as_ref().is_some_and(|t| unsafe { GetClipboardSequenceNumber() } == t.clipboard_seq);
+    let validation = if cancelled || expired || !clipboard { Ok(()) }
+        else if pending.target.as_ref().and_then(|t| t.focus).is_none_or(|f| unsafe { IsWindow(f.window as _) } == 0) {
+            Err(Reason::CaptureMissing)
+        } else if !same_focus(pending.target.as_ref().and_then(|t| t.focus)) {
+            Err(Reason::FocusChanged)
+        } else { pending.target.as_mut().ok_or(Reason::CaptureMissing).and_then(Target::validate) };
+    match policy::pending_action(cancelled, expired, clipboard, validation, modifiers_pressed()) {
+        policy::PendingAction::Wait => {},
+        policy::PendingAction::Finish(reason) => { slot.take().unwrap().finish(reason); },
+        policy::PendingAction::Deliver => {
+            // Remove before the side effect; an unverified send is never retried.
+            let mut pending = slot.take().unwrap();
+            let copied = AtomicBool::new(true);
+            match perform(pending.text.clone(), &pending.id, &mut pending.target, true,
+                &pending.flag, &copied, pending.app.clone(), pending.learn) {
+                Ok(result) if result.status == "pending" => { *slot = Some(pending); },
+                Ok(result) => pending.publish(result),
+                Err(_) => pending.finish(Reason::Cancelled),
+            }
+        }
+    }
+}
+
 enum Request {
     Capture {
         id: String,
@@ -330,12 +469,15 @@ enum Request {
         clipboard_seq: u32,
         start: Option<Focus>,
         created: Instant,
+        include_selection: bool,
+        allow_terminal: bool,
         response: Option<Sender<Result<CaptureInfo, String>>>,
     },
     Adopt {
         id: String,
         input_token: String,
         flag: Arc<AtomicBool>,
+        include_selection: bool,
         response: Sender<Result<CaptureInfo, String>>,
     },
     Deliver {
@@ -352,6 +494,61 @@ enum Request {
         response: Sender<Option<Rect>>,
     },
 }
+
+fn take_primed(targets: &mut HashMap<String, Target>, input_token: &str) -> Target {
+    targets
+        .remove(input_token)
+        .filter(|target| target.created.elapsed() <= Duration::from_secs(5))
+        .unwrap_or_else(Target::missing)
+}
+
+#[cfg(test)]
+mod selection_capture_tests {
+    use super::super::selection::SelectionStatus;
+    use super::*;
+
+    #[test]
+    fn primed_reference_is_one_use_and_missing_token_never_recaptures() {
+        let mut targets = HashMap::new();
+        let mut target = Target::missing();
+        target.capture.selection = Some(SelectionContext::selected("exact reference".into()));
+        targets.insert("native-token".into(), target);
+        let receipt = take_primed(&mut targets, "native-token")
+            .capture.for_selection(true);
+        assert_eq!(
+            receipt.selection.unwrap().text.as_deref(),
+            Some("exact reference")
+        );
+        assert!(targets.is_empty());
+        let missing = take_primed(&mut targets, "native-token");
+        assert_eq!(missing.capture.reason, Reason::CaptureMissing);
+        assert_eq!(
+            missing.capture.for_selection(true).selection.unwrap().status,
+            SelectionStatus::Unavailable
+        );
+        assert!(missing.field.is_none());
+    }
+
+    #[test]
+    fn expired_token_discards_its_reference_and_cannot_be_adopted_again() {
+        let mut targets = HashMap::new();
+        let mut target = Target::missing();
+        target.created = Instant::now() - Duration::from_secs(6);
+        target.capture.selection = Some(SelectionContext::selected("expired".into()));
+        targets.insert("expired-token".into(), target);
+        let target = take_primed(&mut targets, "expired-token");
+        assert_eq!(target.capture.reason, Reason::CaptureMissing);
+        assert!(target.capture.selection.is_none());
+        assert!(targets.is_empty());
+    }
+
+    #[test]
+    fn ordinary_capture_does_not_expose_a_reference() {
+        let mut info = CaptureInfo::new(Reason::Ready, 0);
+        info.selection = Some(SelectionContext::selected("ask-only".into()));
+        assert!(info.for_selection(false).selection.is_none());
+    }
+}
 fn worker() -> Result<&'static SyncSender<Request>, String> {
     static WORKER: OnceLock<Result<SyncSender<Request>, String>> = OnceLock::new();
     WORKER
@@ -366,7 +563,15 @@ fn worker() -> Result<&'static SyncSender<Request>, String> {
                     }
                     let mut targets = HashMap::<String, Target>::new();
                     let mut order = VecDeque::new();
-                    while let Ok(request) = rx.recv() {
+                    let mut pending = None;
+                    loop {
+                        let wait = if pending.is_some() { Duration::from_millis(150) } else { Duration::from_secs(60) };
+                        let request = match rx.recv_timeout(wait) {
+                            Ok(request) => request,
+                            Err(mpsc::RecvTimeoutError::Timeout) => { poll_pending(&mut pending); continue; },
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        };
+                        if !matches!(&request, Request::Caret { .. }) { cancel_pending(&mut pending); }
                         match request {
                             Request::Capture {
                                 id,
@@ -376,15 +581,25 @@ fn worker() -> Result<&'static SyncSender<Request>, String> {
                                 start,
                                 response,
                                 created,
+                                include_selection,
+                                allow_terminal,
                             } => {
-                                let target =
-                                    Target::capture(clipboard_seq, start, created, expires);
+                                let target = Target::capture(
+                                    clipboard_seq, start, created, expires, include_selection, allow_terminal,
+                                );
                                 crate::debug_log(&format!(
                                     "input capture: native_focus={} uia={} readable={} selection={} reason={:?}",
                                     target.focus.is_some(), target.field.is_some(),
                                     target.before.is_some() || target.witness.is_some(),
                                     target.selection.is_some(), target.capture.reason,
                                 ));
+                                if let Some(reference) = &target.capture.selection {
+                                    crate::debug_log(&format!(
+                                        "reference capture: status={:?} utf16_units={}",
+                                        reference.status,
+                                        reference.text.as_ref().map_or(0, |text| text.encode_utf16().count()),
+                                    ));
+                                }
                                 if !flag.load(Ordering::SeqCst) {
                                     let receipt = target.capture.clone();
                                     record_target(
@@ -395,8 +610,10 @@ fn worker() -> Result<&'static SyncSender<Request>, String> {
                                         Some(0),
                                         receipt.target.clone(),
                                     );
-                                    targets.insert(id.clone(), target);
-                                    order.push_back(id);
+                                    if !include_selection || response.is_none() {
+                                        targets.insert(id.clone(), target);
+                                        order.push_back(id);
+                                    }
                                     while order.len() > 64 {
                                         if let Some(old) = order.pop_front() {
                                             targets.remove(&old);
@@ -413,19 +630,20 @@ fn worker() -> Result<&'static SyncSender<Request>, String> {
                                 id,
                                 input_token,
                                 flag,
+                                include_selection,
                                 response,
                             } => {
-                                let target = targets
-                                    .remove(&input_token)
-                                    .filter(|t| t.created.elapsed() <= Duration::from_secs(5))
-                                    .unwrap_or_else(Target::missing);
+                                let target = take_primed(&mut targets, &input_token);
                                 if flag.load(Ordering::SeqCst) {
                                     let _ = response.send(Err("输入已取消".into()));
                                     continue;
                                 }
-                                let receipt = target.capture.clone();
-                                targets.insert(id.clone(), target);
-                                order.push_back(id.clone());
+                                let receipt = target.capture.clone()
+                                    .for_selection(include_selection);
+                                if !include_selection {
+                                    targets.insert(id.clone(), target);
+                                    order.push_back(id.clone());
+                                }
                                 while order.len() > 64 {
                                     if let Some(old) = order.pop_front() {
                                         targets.remove(&old);
@@ -457,19 +675,25 @@ fn worker() -> Result<&'static SyncSender<Request>, String> {
                                 learn,
                                 response,
                             } => {
+                                let mut target = targets.remove(&id);
                                 let result = perform(
-                                    text,
+                                    text.clone(),
                                     &id,
-                                    targets.remove(&id),
+                                    &mut target,
                                     paste,
                                     &flag,
                                     &copied,
-                                    app,
+                                    app.clone(),
                                     learn,
                                 );
+                                if result.as_ref().is_ok_and(|r| r.status == "pending") {
+                                    pending = Some(Pending { text, id, target, flag, app, learn,
+                                        expires: Instant::now() + RESUME_WAIT });
+                                }
                                 let _ = response.send(result);
                             }
                         }
+                        poll_pending(&mut pending);
                     }
                 })
                 .map_err(|e| e.to_string())?;
@@ -478,7 +702,7 @@ fn worker() -> Result<&'static SyncSender<Request>, String> {
         .as_ref()
         .map_err(Clone::clone)
 }
-pub(super) fn prime(id: String, flag: Arc<AtomicBool>) {
+pub(super) fn prime(id: String, flag: Arc<AtomicBool>, include_selection: bool) {
     let created = Instant::now();
     let request = Request::Capture {
         id: id.clone(),
@@ -487,6 +711,8 @@ pub(super) fn prime(id: String, flag: Arc<AtomicBool>) {
         clipboard_seq: unsafe { GetClipboardSequenceNumber() },
         start: focus(),
         created,
+        include_selection,
+        allow_terminal: false,
         response: None,
     };
     if worker()
@@ -505,6 +731,8 @@ pub(super) fn capture(
     id: String,
     flag: Arc<AtomicBool>,
     input_token: Option<String>,
+    include_selection: bool,
+    allow_terminal: bool,
 ) -> Result<CaptureInfo, String> {
     let (tx, rx) = mpsc::channel();
     let created = Instant::now();
@@ -514,6 +742,7 @@ pub(super) fn capture(
             id,
             input_token,
             flag,
+            include_selection,
             response: tx,
         }
     } else {
@@ -524,12 +753,14 @@ pub(super) fn capture(
             clipboard_seq: unsafe { GetClipboardSequenceNumber() },
             start: focus(),
             created,
+            include_selection,
+            allow_terminal,
             response: Some(tx),
         }
     };
     if worker()?.try_send(request).is_err() {
         record(&diagnostic_id, "capture", Reason::CaptureBusy, 0, 0);
-        return Ok(CaptureInfo::new(Reason::CaptureBusy, 0));
+        return Ok(CaptureInfo::new(Reason::CaptureBusy, 0).for_selection(include_selection));
     }
     match rx.recv_timeout(TARGET_WAIT) {
         Ok(result) => result,
@@ -541,10 +772,8 @@ pub(super) fn capture(
                 TARGET_WAIT.as_millis() as u64,
                 0,
             );
-            Ok(CaptureInfo::new(
-                Reason::CaptureTimeout,
-                TARGET_WAIT.as_millis() as u64,
-            ))
+            Ok(CaptureInfo::new(Reason::CaptureTimeout, TARGET_WAIT.as_millis() as u64)
+                .for_selection(include_selection))
         }
     }
 }
@@ -620,17 +849,26 @@ fn copied_for(reason: Reason) -> Delivery {
 }
 fn retained_for(reason: Reason) -> Delivery {
     let mut result = Delivery::retained(format!(
-        "{}；语音结果已保留，可在卡片中复制",
+        "{}；正文已保留，可从历史记录复制",
         reason.message()
     ));
     result.reason = reason;
     result
 }
 
+fn may_resume(reason: Reason, target: &Option<Target>) -> bool {
+    reason == Reason::FocusChanged && target.as_ref().is_some_and(Target::can_wait)
+}
+fn waiting_for_target() -> Delivery {
+    Delivery { status: "pending".into(), copied: true, pasted: false,
+        message: "切回原输入框后自动填入（2 分钟内）；正文已复制".into(),
+        reason: Reason::FocusChanged, diagnostics: None }
+}
+
 fn perform(
     text: String,
     id: &str,
-    mut target: Option<Target>,
+    target: &mut Option<Target>,
     paste: bool,
     flag: &AtomicBool,
     copied: &AtomicBool,
@@ -690,7 +928,11 @@ fn perform(
                 Err(error) => return Ok(retained_for(error)),
             };
         copied.store(true, Ordering::SeqCst);
+        if let Some(target) = target.as_mut() { target.clipboard_seq = sequence; }
         if let Some(reason) = reason {
+            if may_resume(reason, target) {
+                return Ok(waiting_for_target());
+            }
             return Ok(copied_for(reason));
         }
         if flag.load(Ordering::SeqCst) {
@@ -720,9 +962,9 @@ fn perform(
             check.err()
         };
         if reason.is_none() {
-            diagnostics.sent_events = send_ctrl_v();
+            diagnostics.sent_events = send_paste(target.as_ref().and_then(|t| t.terminal).unwrap_or(policy::PasteKeys::CtrlV));
         }
-        let sent = diagnostics.sent_events == 4;
+        let sent = diagnostics.sent_events == if target.as_ref().and_then(|t| t.terminal) == Some(policy::PasteKeys::CtrlShiftV) { 6 } else { 4 };
         if let Some(monitor) = monitor {
             let _ = monitor.send(sent);
         }
@@ -731,6 +973,9 @@ fn perform(
                 let mut result = retained_for(reason);
                 result.copied = true;
                 return Ok(result);
+            }
+            if may_resume(reason, target) {
+                return Ok(waiting_for_target());
             }
             return Ok(copied_for(reason));
         }
@@ -817,7 +1062,9 @@ fn write_clipboard(
     use windows_sys::Win32::{
         Foundation::{GlobalFree, HGLOBAL},
         System::{
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, GetClipboardOwner, OpenClipboard, SetClipboardData,
+            },
             Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
         },
     };
@@ -868,7 +1115,74 @@ fn write_clipboard(
             return Err(Reason::ClipboardFailed);
         }
         memory.0 = std::ptr::null_mut(); // Windows owns the transferred memory.
-        Ok(GetClipboardSequenceNumber())
+        // CloseClipboard synthesizes CF_TEXT/CF_OEMTEXT/CF_LOCALE and advances
+        // the sequence again. A stamp taken while locked rejects our own write.
+        drop(_clipboard);
+        let sequence = GetClipboardSequenceNumber();
+        // A different writer may have won immediately after the lock released.
+        // Do not adopt its sequence and then paste its content into the target.
+        if GetClipboardOwner() != owner {
+            return Err(Reason::ClipboardChanged);
+        }
+        Ok(sequence)
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
+
+    #[test]
+    #[ignore = "uses the desktop clipboard; the desktop fixture saves and restores its formats"]
+    fn committed_sequence_matches_closed_clipboard_and_stale_writes_are_rejected() {
+        unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let owner = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                0,
+                0,
+                0,
+                1,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!owner.is_null());
+            struct Window(windows_sys::Win32::Foundation::HWND);
+            impl Drop for Window {
+                fn drop(&mut self) {
+                    unsafe { DestroyWindow(self.0); }
+                }
+            }
+            let _window = Window(owner);
+            let flag = AtomicBool::new(false);
+            let before = GetClipboardSequenceNumber();
+            let receipt =
+                write_clipboard("WithType clipboard regression", owner, Some(before), &flag)
+                    .unwrap();
+            assert_eq!(
+                receipt,
+                GetClipboardSequenceNumber(),
+                "receipt must describe the committed clipboard after Windows synthesizes text formats"
+            );
+            let mut clipboard = arboard::Clipboard::new().unwrap();
+            assert_eq!(
+                clipboard.get_text().unwrap(),
+                "WithType clipboard regression"
+            );
+
+            clipboard.set_text("Newer user copy").unwrap();
+            assert_eq!(
+                write_clipboard("Stale dictation", owner, Some(receipt), &flag),
+                Err(Reason::ClipboardChanged)
+            );
+            assert_eq!(clipboard.get_text().unwrap(), "Newer user copy");
+        }
     }
 }
 
@@ -877,7 +1191,7 @@ fn modifiers_pressed() -> bool {
         .iter()
         .any(|key| unsafe { GetAsyncKeyState(*key as i32) } < 0)
 }
-fn send_ctrl_v() -> u32 {
+fn send_paste(keys: policy::PasteKeys) -> u32 {
     fn key(vk: u16, flags: u32) -> INPUT {
         INPUT {
             r#type: INPUT_KEYBOARD,
@@ -892,12 +1206,13 @@ fn send_ctrl_v() -> u32 {
             },
         }
     }
-    let inputs = [
-        key(VK_CONTROL, 0),
-        key(0x56, 0),
-        key(0x56, KEYEVENTF_KEYUP),
-        key(VK_CONTROL, KEYEVENTF_KEYUP),
-    ];
+    let (modifiers, vk): (&[u16], u16) = match keys {
+        policy::PasteKeys::CtrlV => (&[VK_CONTROL], 0x56),
+        policy::PasteKeys::CtrlShiftV => (&[VK_CONTROL, VK_SHIFT], 0x56),
+    };
+    let mut inputs: Vec<_> = modifiers.iter().map(|vk| key(*vk, 0)).collect();
+    inputs.extend([key(vk, 0), key(vk, KEYEVENTF_KEYUP)]);
+    inputs.extend(modifiers.iter().rev().map(|vk| key(*vk, KEYEVENTF_KEYUP)));
     unsafe {
         let sent = SendInput(
             inputs.len() as u32,
@@ -905,7 +1220,8 @@ fn send_ctrl_v() -> u32 {
             std::mem::size_of::<INPUT>() as i32,
         );
         if sent > 0 && sent < inputs.len() as u32 {
-            let releases = [key(0x56, KEYEVENTF_KEYUP), key(VK_CONTROL, KEYEVENTF_KEYUP)];
+            let mut releases = vec![key(vk, KEYEVENTF_KEYUP)];
+            releases.extend(modifiers.iter().rev().map(|vk| key(*vk, KEYEVENTF_KEYUP)));
             SendInput(
                 releases.len() as u32,
                 releases.as_ptr(),

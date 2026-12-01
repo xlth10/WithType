@@ -10,7 +10,8 @@
     "verify:appearance": "node scripts/appearance-baseline.mjs --built",
     "tauri": "tauri",
     "desktop:dev": "tauri dev",
-    "desktop:build": "tauri build",
+    "desktop:build": "node scripts/build-windows.mjs",
+    "desktop:package": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/release-windows.ps1",
     "preview": "vite preview",
     "test": "npm run test:unit",
     "test:unit": "node scripts/run-unit-tests.mjs"

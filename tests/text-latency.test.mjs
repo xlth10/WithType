@@ -98,10 +98,10 @@ test("最终 ASR 修改了缓存前缀，整条任务重新整理而不复用旧
   assert.ok(!h.pastes[0].includes("不能批准"));
 });
 
-test("提前整理默认关闭，自动意图与非普通整理不启动后台请求", async () => {
+test("提前整理默认关闭，非普通整理不启动后台请求", async () => {
   const raw = "一段足够长的口述。".repeat(50);
   const h = setup(raw, async (r) => ({ text: r.rawText }));
-  for (const extra of [{}, { textIncremental: true, autoIntent: true }, { textIncremental: true, processingMode: "skill" }]) {
+  for (const extra of [{}, { textIncremental: true, processingMode: "skill" }]) {
     const snapshot = h.pipeline.begin({ intent: "dictation", settings: { ...settings, ...extra } });
     assert.equal(h.pipeline.acceptTranscript({ sessionId: snapshot.requestId, text: raw }), false);
   }
@@ -127,16 +127,15 @@ test("流式预览取消后拒绝旧调用，也不将半篇粘贴到目标", as
   } finally { globalThis.window = saved; }
 });
 
-test("录音后出现翻译口令，丢弃普通整理缓存并翻译完整正文", async () => {
+test("普通语音包含翻译要求时仍按原任务整理并保留要求", async () => {
   const body = "这是正文中的数字123和不能批准的要求。".repeat(25) + "尾段也要保留。";
-  const h = setup(body + "用英文", async (r) => ({ text: r.task === "translate" ? "完整译文" : "缓存草稿" }));
+  const h = setup(body + "用英文", async (r) => ({ text: r.rawText }));
   const snapshot = h.pipeline.begin({ intent: "dictation", settings: { ...settings, textIncremental: true } });
   h.pipeline.acceptTranscript({ sessionId: snapshot.requestId, text: body });
   await turn();
   await h.pipeline.complete({ snapshot, audio });
-  assert.equal(h.requests.at(-1).task, "translate");
-  assert.ok(h.requests.at(-1).rawText === body.slice(0, -1), "保留全文正文；沿用语言口令移除相邻句号的现有规则");
-  assert.deepEqual(h.pastes, ["完整译文"]);
+  assert.ok(h.requests.every(r => r.task === "smart"));
+  assert.ok(h.pastes[0].endsWith("用英文"));
 });
 
 test("取消后台提前整理后，迟到结果不产生预览或投递", async () => {

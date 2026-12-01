@@ -80,7 +80,7 @@
     }
   ],
   "sourceSha256": {
-    "src/styles.css": "93a3d6a5d48b9600bbc1c6ec397670982ee971c263bf5f3685d6cb260fe7980c",
+    "src/styles.css": "b7fb33a882e66e96ce88971e41dda9bd384b418030e703884c59d26a86d1206a",
     "src/ui/paper-theme.css": "bb33170e16bd73e7b19bc4cf5d2966161ce375b7ab00d1c2105895596b8e3b0e",
     "src/main.jsx": "1fbff49d42a8a5672b33d00831107508c11e68e6c67919a7f6eb70ad44af6b15",
     "src/ui/AppEntrance.jsx": "20191687659d9d7a6a4c0e4ea6fd879ed4d759c6c6990a5d29e7118e433d42c6",

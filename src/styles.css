@@ -390,6 +390,17 @@ html[data-surface=overlay] #root, html[data-surface=answer] #root { width: 100%;
 .answer-question p { margin: 0; font-size: 13px; line-height: 1.7; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer-response-label { display: block; margin: 0 0 8px; font-size: 12px; color: var(--muted); }
 .answer-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.85; color: var(--ink); }
+.answer-reference { margin-bottom: 20px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.answer-reference summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; color: var(--ink); font-size: 13px; }
+.answer-reference summary svg { flex: 0 0 auto; align-self: center; }
+.answer-reference[open] summary svg { transform: rotate(90deg); }
+.answer-reference summary:focus-visible { outline: 2px solid var(--focus-ink); outline-offset: 4px; }
+.answer-reference summary > span:first-of-type { flex: 0 0 auto; font-weight: 600; }
+.answer-reference-excerpt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.answer-reference[open] .answer-reference-excerpt { display: none; }
+.answer-card footer button { white-space: nowrap; }
+.answer-reference pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.65; margin: 12px 0 0; }
+.answer-reference-warning { color: var(--ink); background: var(--paper-wash); padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.6; }
 .answer-turn + .answer-turn { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 24px; }
 .answer-followup { display: flex; gap: 6px; border-top: 1px solid var(--line); align-items: flex-end; margin: 0 16px 12px; padding: 8px; background: #f0f3e9; border: 1px solid #dce3d2; border-radius: 18px; }
 .answer-followup:focus-within { outline: 2px solid #56614b; outline-offset: 2px; border-color: #56614b; }

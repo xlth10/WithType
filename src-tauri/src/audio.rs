@@ -152,6 +152,26 @@ pub(crate) fn wav_bytes(samples: &[f32]) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Keep 200 ms of context on each side and leave every nonzero sample intact.
+/// This only shortens the inference payload. Recovery keeps the full recording.
+fn trim_digital_silence(samples: &[f32]) -> &[f32] {
+    let Some(first) = samples.iter().position(|&sample| sample != 0.0) else {
+        return samples;
+    };
+    let last = samples.iter().rposition(|&sample| sample != 0.0).unwrap();
+    let context = OUTPUT_RATE as usize / 5;
+    &samples[first.saturating_sub(context)..(last + 1 + context).min(samples.len())]
+}
+
+fn asr_wav_bytes(samples: &[f32], apple: bool) -> Result<Vec<u8>, String> {
+    let input = if apple {
+        samples
+    } else {
+        trim_digital_silence(samples)
+    };
+    wav_bytes(input)
+}
+
 /// Choose a low-energy boundary after 3.5 seconds while preserving the last
 /// 1.5 seconds. Continuous speech has no eligible boundary.
 fn pause_end(samples: &[f32], committed: usize) -> Option<usize> {
@@ -195,6 +215,14 @@ fn has_voice(samples: &[f32]) -> bool {
     samples.iter().any(|sample| sample.abs() > 0.012)
 }
 
+fn recognizable_tail(samples: &[f32], apple: bool) -> bool {
+    if apple {
+        has_voice(samples)
+    } else {
+        !is_silent(samples)
+    }
+}
+
 /// 单个样本超过这个振幅才算「有信号」（约 −48 dBFS）。
 /// 数字静音、近静音的抖动（|v| ≤ 2/32768）、被系统静音的麦克风都在它之下。
 const SILENCE_FLOOR: f32 = 0.004;
@@ -212,11 +240,12 @@ const SILENCE_FLOOR: f32 = 0.004;
 /// 以及静音里混进的孤立尖峰——都远低于 1%。
 const SILENCE_VOICED_FRACTION: f32 = 0.01;
 
-/// 只用于给出提示，不参与任何录音决策：说话的录音不会被它拦下。
+/// 用于暂存校验和云端尾段提交，避免把数字静音或孤立尖峰送去识别。
 ///
 /// `pub(crate)` 是因为 `lib.rs` 的 `probe_wav` 测试要断言探针音频确实能过
 /// 这道本地静音门——探针一旦退化成数字静音，上游就会稳定返回 500。
 pub(crate) fn is_silent(samples: &[f32]) -> bool {
+    let samples = trim_digital_silence(samples);
     if samples.is_empty() {
         return true;
     }
@@ -271,8 +300,8 @@ fn recognition_end(samples: &[f32], start: usize, apple: bool, finishing: bool) 
 #[cfg(any(windows, target_os = "macos"))]
 mod platform {
     use super::{
-        finish_transcription, has_voice, is_silent, join_transcripts, recognition_end, wav_bytes,
-        Resampler, OUTPUT_RATE,
+        asr_wav_bytes, finish_transcription, has_voice, is_silent, join_transcripts,
+        recognizable_tail, recognition_end, Resampler, OUTPUT_RATE,
     };
     use cpal::{
         traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -913,7 +942,7 @@ mod platform {
                 {
                     break;
                 }
-                let result = match wav_bytes(&job.samples) {
+                let result = match asr_wav_bytes(&job.samples, uploader_asr.is_apple()) {
                     Ok(wav) => {
                         let mut result = Err("识别未执行".into());
                         for attempt in 0..2 {
@@ -1113,7 +1142,10 @@ mod platform {
                 }
             }
         }
-        while !timed_out && progress.failures < 2 && has_voice(&samples[progress.committed..]) {
+        while !timed_out
+            && progress.failures < 2
+            && recognizable_tail(&samples[progress.committed..], asr.is_apple())
+        {
             let end = recognition_end(&samples, progress.committed, asr.is_apple(), true).unwrap();
             if asr.is_apple() && !has_voice(&samples[progress.committed..end]) {
                 progress.committed = end;
@@ -1608,7 +1640,7 @@ mod platform {
             if cancelled.load(Ordering::Relaxed) {
                 return Err("录音已取消".into());
             }
-            let wav = wav_bytes(&samples)?;
+            let wav = asr_wav_bytes(&samples, asr.is_apple())?;
             crate::transcribe_with_config(
                 wav,
                 "dictation.wav".into(),
@@ -1799,6 +1831,46 @@ mod tests {
     }
 
     #[test]
+    fn remote_recognition_keeps_quiet_speech_and_rejects_an_isolated_spike() {
+        let rate = OUTPUT_RATE as usize;
+        let mut recording = vec![0.0; rate * 16];
+        let speech = &mut recording[rate..rate + rate / 10];
+        for (index, sample) in speech.iter_mut().enumerate() {
+            let phase = 2.0 * std::f32::consts::PI * 300.0 * index as f32 / rate as f32;
+            *sample = 0.011 * phase.sin();
+        }
+        assert!(recognizable_tail(&recording, false));
+        assert!(!recognizable_tail(&recording, true));
+
+        // An already recognized prefix must not mask quiet speech in the final job.
+        let committed = rate / 2;
+        recording[..committed].fill(0.08);
+        let end = recognition_end(&recording, committed, false, true).unwrap();
+        assert!(recognizable_tail(&recording[committed..end], false));
+
+        recording.fill(0.0);
+        recording[rate] = 0.5;
+        assert!(!recognizable_tail(&recording, false));
+    }
+
+    #[test]
+    fn remote_wav_trims_only_zero_edges_and_keeps_context() {
+        let rate = OUTPUT_RATE as usize;
+        let context = rate / 5;
+        let speech = [0.002, 0.01, 0.0, 0.0, -0.006, -0.001];
+        let mut recording = vec![0.0; rate * 3];
+        let start = recording.len();
+        recording.extend(speech);
+        let end = recording.len();
+        recording.resize(end + rate * 12, 0.0);
+
+        let retained = &recording[start - context..end + context];
+        assert!(asr_wav_bytes(&recording, false).unwrap() == wav_bytes(retained).unwrap());
+        assert!(asr_wav_bytes(&recording, true).unwrap() == wav_bytes(&recording).unwrap());
+        assert_eq!(asr_wav_bytes(&speech, false), wav_bytes(&speech));
+    }
+
+    #[test]
     fn wav_header_describes_actual_pcm_payload() {
         let bytes = wav_bytes(&[0.0, 1.0, -1.0]).unwrap();
         assert_eq!(&bytes[..4], b"RIFF");
@@ -1807,7 +1879,7 @@ mod tests {
         assert_eq!(bytes.len(), 50);
     }
 
-    /// 静音判定是「只给提示、不参与决策」的：阈值必须低到不会拦下正常说话。
+    /// 阈值必须低到不会拦下正常说话。
     #[test]
     fn silence_gate_never_trips_on_real_speech_levels() {
         assert!(is_silent(&[]));

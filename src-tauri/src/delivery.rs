@@ -1,7 +1,10 @@
 //! Owns target checks, cancellation and clipboard/input effects on one worker.
 #[path = "delivery/policy.rs"]
 pub(crate) mod policy;
+#[path = "delivery/selection.rs"]
+pub(crate) mod selection;
 use policy::Reason;
+pub use selection::SelectionContext;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
@@ -52,6 +55,8 @@ pub struct CaptureInfo {
     pub queue_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectionContext>,
 }
 impl CaptureInfo {
     fn new(reason: Reason, elapsed_ms: u64) -> Self {
@@ -61,7 +66,18 @@ impl CaptureInfo {
             elapsed_ms,
             queue_ms: 0,
             target: None,
+            selection: None,
         }
+    }
+
+    fn for_selection(mut self, include_selection: bool) -> Self {
+        self.selection = if include_selection {
+            Some(self.selection.take()
+                .unwrap_or_else(|| SelectionContext::from_reason(self.reason)))
+        } else {
+            None
+        };
+        self
     }
 }
 #[derive(Clone, Debug, Serialize)]
@@ -187,30 +203,39 @@ pub(crate) use platform::{learning_permission_granted, FocusedCorrectionField};
 #[path = "delivery/macos.rs"]
 mod platform;
 
-pub fn capture(id: &str) -> Result<(), String> {
-    capture_target(id, None).map(|_| ())
+pub fn capture_phrase(id: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    return platform::capture(id.to_owned(), token(id), None, false, true).map(|_| ());
+    #[cfg(not(windows))]
+    capture_target(id, None, false).map(|_| ())
 }
 
 // The native action queues this before its renderer event, without waiting for
 // UIA. The one-use token may only be adopted by a registered voice task.
-pub fn prime(id: &str) {
+pub fn prime(id: &str, include_selection: bool) {
     #[cfg(any(windows, target_os = "macos"))]
-    platform::prime(id.to_owned(), token(id));
+    platform::prime(id.to_owned(), token(id), include_selection);
     #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = id;
+    let _ = (id, include_selection);
 }
 
-pub fn capture_target(id: &str, input_token: Option<String>) -> Result<CaptureInfo, String> {
+pub fn capture_target(
+    id: &str,
+    input_token: Option<String>,
+    include_selection: bool,
+) -> Result<CaptureInfo, String> {
     let flag = token(id);
     if flag.load(Ordering::SeqCst) {
         return Err("输入已取消".into());
     }
-    #[cfg(any(windows, target_os = "macos"))]
-    return platform::capture(id.to_owned(), flag, input_token);
+    #[cfg(windows)]
+    return platform::capture(id.to_owned(), flag, input_token, include_selection, false);
+    #[cfg(target_os = "macos")]
+    return platform::capture(id.to_owned(), flag, input_token, include_selection);
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = input_token;
-        Ok(CaptureInfo::new(Reason::PlatformUnsupported, 0))
+        Ok(CaptureInfo::new(Reason::PlatformUnsupported, 0).for_selection(include_selection))
     }
 }
 

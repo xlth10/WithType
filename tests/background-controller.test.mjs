@@ -6,7 +6,7 @@ import { createPipeline } from "../src/dictation/pipeline.js";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 function fixture(overrides = {}) {
-  const listeners = new Map(), calls = [], actions = [], interruptions = [], errors = [];
+  const listeners = new Map(), calls = [], actions = [], interruptions = [], errors = [], notices = [];
   let status = { generation: 1, phase: "starting", message: "" };
   const controller = createVoiceController({
     invoke: async (name, args) => {
@@ -19,8 +19,9 @@ function fixture(overrides = {}) {
     listen: async (name, callback) => { listeners.set(name, callback); return () => listeners.delete(name); },
     onAction: (action) => actions.push(action), onInterrupt: (state) => interruptions.push(state),
     onError: (error) => errors.push(error),
+    onNotice: (message) => notices.push(message),
   });
-  return { controller, calls, actions, interruptions, errors, listeners,
+  return { controller, calls, actions, interruptions, errors, notices, listeners,
     async emit(name, payload) { await listeners.get(name)?.({ payload }); },
     setStatus(next) { status = next; },
     async ready() { controller.setResourcesReady(true); await controller.start(); await tick(); },
@@ -63,6 +64,21 @@ test("sleep pauses the controller and a responsive document can rebind after unl
   assert.equal(f.calls.at(-1).args.generation, 3);
   await f.emit("voice-action", { generation: 1, id: 1, action: "toggle-dictation" });
   assert.equal(f.actions.length, 0);
+});
+
+test("controller reports an actionable notice once across status, reset and readiness", async () => {
+  const f = fixture(); await f.ready();
+  const interrupted = { generation: 1, phase: "suspended", message: "录音已中断，已有音频保留供恢复" };
+  await f.emit("voice-controller-status", interrupted);
+  await f.emit("voice-controller-reset", interrupted);
+  assert.deepEqual(f.notices, [interrupted.message]);
+  f.setStatus({ generation: 2, phase: "starting", message: "" });
+  await f.emit("voice-controller-reset", { generation: 2, phase: "starting", message: "" });
+  await tick();
+  assert.deepEqual(f.notices, [interrupted.message], "successful resume is silent");
+  await f.emit("voice-controller-status", { generation: 2, phase: "ready", message: "快捷键注册失败" });
+  assert.deepEqual(f.notices, [interrupted.message, "快捷键注册失败"]);
+  f.controller.dispose();
 });
 
 test("a late boot snapshot cannot roll back a received generation", async () => {

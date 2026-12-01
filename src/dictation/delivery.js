@@ -1,4 +1,13 @@
-const STATUSES = new Set(["inserted", "sent", "copied", "retained"]);
+const STATUSES = new Set(["inserted", "sent", "copied", "retained", "pending"]);
+
+export const MANUAL_INSERT_DELAY_SECONDS = 1;
+export const MANUAL_INSERT_DELAY_MS = MANUAL_INSERT_DELAY_SECONDS * 1000;
+
+export async function cancelPendingInput(pending, invoke) {
+  const sessionId = pending.current;
+  pending.current = null;
+  if (sessionId) await invoke("cancel_paste", { sessionId }, () => Promise.resolve());
+}
 
 export function normalizeDelivery(value) {
   if (!value || !STATUSES.has(value.status)) {
@@ -6,7 +15,7 @@ export function normalizeDelivery(value) {
   }
   return { status: value.status, copied: value.copied === true,
     pasted: value.status === "inserted" && value.pasted === true,
-    message: String(value.message || ({ inserted: "已输入", sent: "已发送粘贴，尚未确认输入", copied: "已复制，可以粘贴", retained: "结果已保留，请手动复制" }[value.status])),
+    message: String(value.message || ({ inserted: "已输入", sent: "已发送粘贴，尚未确认输入", copied: "已复制，可以粘贴", retained: "结果已保留，请手动复制", pending: "切回原输入框后自动填入（2 分钟内）" }[value.status])),
     ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
     ...(value.diagnostics && typeof value.diagnostics === "object" ? { diagnostics: value.diagnostics } : {}) };
 }
@@ -28,10 +37,7 @@ export function recentResult(history) {
     delivery: entry.delivery, savedAt: entry.savedAt } : null;
 }
 
-export function needsResultCard(delivery, platform) {
-  // macOS may not expose an AX value even after the paste was sent. Keep
-  // the outcome unconfirmed, but avoid interrupting typing with a large card
-  // when a recoverable copy was successfully created.
-  if (platform === "macos" && delivery?.status === "sent" && delivery.copied === true) return false;
-  return delivery?.status !== "inserted";
+export function needsResultCard(delivery) {
+  if (delivery?.status === "sent") return delivery.copied === false;
+  return !["inserted", "pending"].includes(delivery?.status);
 }

@@ -1,0 +1,50 @@
+{
+  "fixture": "synthetic text; real configured model; no microphone or clipboard",
+  "results": [
+    {
+      "case": "short-question-dictation",
+      "input": "这个命令是什么意思？",
+      "output": "这个命令是什么意思？",
+      "intent": "dictation",
+      "requests": 0,
+      "passed": true
+    },
+    {
+      "case": "long-question-dictation",
+      "input": "我想问一下，这个命令是什么意思，为什么执行以后会提示权限不足？",
+      "output": "我想问一下，这个命令是什么意思？为什么执行以后会提示权限不足？",
+      "intent": "dictation",
+      "requests": 1,
+      "passed": true
+    },
+    {
+      "case": "request-as-dictation",
+      "input": "请帮我写一封邮件，提醒小王明天下午三点开会，并确认预算。",
+      "output": "请帮我写一封邮件，提醒小王明天下午3点开会，并确认预算。",
+      "intent": "dictation",
+      "requests": 1,
+      "passed": true
+    },
+    {
+      "case": "selected-code-ask",
+      "input": "这段代码里的重试次数是多少？",
+      "output": "7次。",
+      "intent": "ask",
+      "requests": 1,
+      "passed": true
+    },
+    {
+      "case": "missing-reference",
+      "input": "这个是什么意思？",
+      "output": "请选中你想了解的文字或补充具体对象，我才能帮你解释。",
+      "intent": "ask",
+      "requests": 1,
+      "passed": true
+    },
+    {
+      "case": "followup-keeps-reference",
+      "output": "250毫秒。",
+      "passed": true
+    }
+  ]
+}

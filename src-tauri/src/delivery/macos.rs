@@ -196,15 +196,40 @@ struct Target {
     selection: Option<Range>,
     sequence: isize,
     capture: CaptureInfo,
+    created: Instant,
+}
+impl Target {
+    fn missing() -> Self {
+        Self {
+            field: None,
+            before: None,
+            selection: None,
+            sequence: clipboard_sequence(),
+            capture: CaptureInfo::new(Reason::CaptureMissing, 0),
+            created: Instant::now(),
+        }
+    }
 }
 fn targets() -> &'static Mutex<HashMap<String, Target>> {
     static VALUES: OnceLock<Mutex<HashMap<String, Target>>> = OnceLock::new();
     VALUES.get_or_init(Default::default)
 }
 static SERIAL: Mutex<()> = Mutex::new(());
-fn snapshot() -> Target {
+fn snapshot(include_selection: bool) -> Target {
     let started = Instant::now();
     let sequence = clipboard_sequence();
+    if include_selection {
+        // AX providers are not yet verified for bounded selected text. Report
+        // this explicitly, without reading AXValue or changing the clipboard.
+        return Target {
+            field: None,
+            before: None,
+            selection: None,
+            sequence,
+            capture: CaptureInfo::new(Reason::ProviderUnsupported, 0).for_selection(true),
+            created: started,
+        };
+    }
     let field = if unsafe { AXIsProcessTrusted() } != 0 {
         focused()
     } else {
@@ -256,16 +281,17 @@ fn snapshot() -> Target {
         selection: range,
         sequence,
         capture,
+        created: started,
     }
 }
-pub(super) fn prime(id: String, flag: Arc<AtomicBool>) {
+pub(super) fn prime(id: String, flag: Arc<AtomicBool>, include_selection: bool) {
     if flag.load(Ordering::SeqCst) {
         return;
     }
     let Ok(_serial) = SERIAL.lock() else {
         return;
     };
-    let target = snapshot();
+    let target = snapshot(include_selection);
     if let Ok(mut values) = targets().lock() {
         if values.len() >= 256 {
             values.clear();
@@ -277,21 +303,27 @@ pub(super) fn capture(
     id: String,
     flag: Arc<AtomicBool>,
     input_token: Option<String>,
+    include_selection: bool,
 ) -> Result<CaptureInfo, String> {
     let _serial = SERIAL.lock().map_err(|e| e.to_string())?;
     if flag.load(Ordering::SeqCst) {
         return Err("输入已取消".into());
     }
     let mut values = targets().lock().map_err(|e| e.to_string())?;
-    let target = input_token
-        .and_then(|key| values.remove(&key))
-        .or_else(|| values.remove(&id))
-        .unwrap_or_else(snapshot);
-    let info = target.capture.clone();
+    let target = match input_token {
+        Some(key) => values
+            .remove(&key)
+            .filter(|target| target.created.elapsed() <= Duration::from_secs(5))
+            .unwrap_or_else(Target::missing),
+        None => values.remove(&id).unwrap_or_else(|| snapshot(include_selection)),
+    };
+    let info = target.capture.clone().for_selection(include_selection);
     if values.len() >= 256 {
         values.clear();
     }
-    values.insert(id, target);
+    if !include_selection {
+        values.insert(id, target);
+    }
     Ok(info)
 }
 fn unchanged(target: &Target) -> Result<(), Reason> {

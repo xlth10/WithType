@@ -41,7 +41,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
 import { MacPermissions } from "./components/MacPermissions.jsx";
-import { connectOverlay } from "./voice/overlaySync.js";
+import { connectOverlay, OVERLAY_DISMISS_DELAYS } from "./voice/overlaySync.js";
 
 import { createVocabularyStore } from "./vocabulary/store.js";
 import { emptyVocabulary } from "./vocabulary/rules.js";
@@ -59,8 +59,8 @@ import { useNativeRecorder } from "./dictation/useNativeRecorder.js";
 import { APPLE_SPEECH_LANGUAGES, appleSpeechIssue, isAppleAsr, speechConfigured, speechModelLabel } from "./dictation/asrProvider.js";
 import { createVoiceController } from "./dictation/controller.js";
 import { displayShortcut, shortcutFromKeydown } from "./shortcuts/capture.js";
-import { copyResult, normalizeDelivery, recentResult, needsResultCard } from "./dictation/delivery.js";
-import { ASK_INSTRUCTION, BUILTIN_SKILLS, buildMessages, findBuiltinSkill } from "./text/builtinSkills.js";
+import { copyResult, cancelPendingInput, MANUAL_INSERT_DELAY_MS, MANUAL_INSERT_DELAY_SECONDS, normalizeDelivery, recentResult, needsResultCard } from "./dictation/delivery.js";
+import { BUILTIN_SKILLS, buildAnswerFollowup, findBuiltinSkill } from "./text/builtinSkills.js";
 import { createSkillStore } from "./text/skillStore.js";
 import {
   DEFAULT_SETTINGS,
@@ -107,7 +107,7 @@ const MODE_META = {
 const INTENT_META = {
   dictation: { label: "语音输入", icon: Microphone },
   command: { label: "语音指令", icon: Command },
-  ask: { label: "提问", icon: Command },
+  ask: { label: "随心问", icon: Command },
   translate: { label: "翻译", icon: TextT },
   skill: { label: "按模板整理", icon: PuzzlePiece },
   todo: { label: "口述待办", icon: ClipboardText },
@@ -171,6 +171,7 @@ function breakdownOf(timings = {}) {
 function statusLabel(state, intent, phase) {
   if (phase === "background-unavailable") return "语音输入尚未就绪，可从托盘恢复";
   if (state === "recording") return intent === "ask" ? "正在听你提问" : intent === "todo" ? "正在记录待办" : "正在录音";
+  if (state === "pending") return "等待切回原输入框";
   if (state === "processing") {
     if (phase === "choose-target") return "请选择输入位置";
     if (phase === "classify") return "正在判断口述类型";
@@ -221,10 +222,10 @@ function Overlay({ state, level, intent, phase, countdown, onStop, onCancel }) {
         <VoiceMotion state={state} level={level} width={76} height={26} feedback />
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{label}</span>
         {phase === "background-unavailable" && <span className="hud-badge">输入未就绪</span>}
-        {countdown !== null ? <span className="hud-badge">{phase === "choose-target" ? `${countdown}秒后输入` : `还剩${countdown}秒`}</span> : intent && intent !== "dictation" && state !== "idle" && <span className="hud-badge">{INTENT_META[intent]?.label || "口述"}</span>}
+        {state === "pending" ? <span className="hud-badge">切回后输入</span> : countdown !== null ? <span className="hud-badge">{phase === "choose-target" ? `${countdown}秒后输入` : `还剩${countdown}秒`}</span> : intent && intent !== "dictation" && state !== "idle" && <span className="hud-badge">{INTENT_META[intent]?.label || "口述"}</span>}
         <div className="hud-controls">
           {state === "recording" && <button onClick={onStop} aria-label="结束录音"><Stop size={15} weight="fill" /></button>}
-          <button onClick={onCancel} aria-label="取消或关闭"><X size={16} /></button>
+          <button onClick={onCancel} aria-label={state === "pending" ? "取消自动填入" : "取消或关闭"}><X size={16} /></button>
         </div>
       </section>
     </main>
@@ -536,8 +537,8 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
     : settings.actionType === "todo" ? "口述待办 · WithPin"
     : settings.actionType === "command" ? "语音指令" : `翻译成${settings.defaultTranslationLanguage}`;
   const rows = [
-    ["dictation", "语音输入", "说完后按设置输入或复制文字。"],
-    ["ask", "提问", "说出你的问题，回答只显示在卡片中。"],
+    ["dictation", "语音输入", "转写你的原话，按设置整理后输入或复制。"],
+    ["ask", "随心问", "选中文字后提问，或直接说出完整问题。"],
     ["action", actionLabel, "按这里选择的动作处理录音，语音输入的设置保持原样。"],
     ["copy", "复制上次结果", "无需打开设置，复制最近一次完成的正文。"],
   ];
@@ -589,9 +590,8 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
         </div>
       </div>
       <div className="panel settings-list">
-        <div><div><strong>结果自动输入</strong><span>完成正文默认保留在剪贴板；关闭后只复制。随便问显示卡片，不改剪贴板。</span></div><Toggle label="自动输入结果" checked={settings.autoPaste} onChange={(value) => setSettings({ ...settings, autoPaste: value })} /></div>
+        <div><div><strong>结果自动输入</strong><span>关闭后只复制。随心问的回答显示在卡片中。</span></div><Toggle label="自动输入结果" checked={settings.autoPaste} onChange={(value) => setSettings({ ...settings, autoPaste: value })} /></div>
         {nativePlatform === "macos" && learningCapability.reason === "accessibility_permission_required" && <div><div><strong>允许自动输入</strong><span>请在系统设置中允许当前 WithType 控制其他应用，才能输入到光标位置。</span></div><button className="button secondary" type="button" onClick={() => desktopInvoke("open_accessibility_settings", {}).catch((error) => onNotice({ text: `无法打开系统设置：${describeError(error)}`, ok: false }))}>打开系统设置</button></div>}
-        <div><div><strong>自动判断语音命令</strong><span>实验功能：会增加一次文字模型请求。关掉后仍可在第三个入口选择语音命令。</span></div><Toggle label="自动判断语音指令" checked={settings.autoIntent} onChange={(value) => setSettings({ ...settings, autoIntent: value })} disabled={!settings.textEndpoint || !settings.textModel} /></div>
         <div><div><strong>登录系统后启动</strong><span>已配置语音模型时进入托盘；需要配置时打开主界面。</span></div><Toggle label="登录后启动" checked={settings.launchAtLogin} disabled={!isTauri()} onChange={async (value) => {
           try {
             await desktopInvoke("set_launch_at_login", { enabled: value });
@@ -863,7 +863,7 @@ function Overview({ onCopy, settings, setSettings, history, customSkills, online
             {recording && <span className="hero-timer">{formatDuration(elapsedSec)}</span>}
           </div>
           <h2>{recording ? (intent === "ask" ? "正在听你提问" : intent === "todo" ? "正在听取待办" : "正在聆听") : busy ? statusLabel(state, intent, phase) : !speechReady ? "连接语音服务" : "开口即落笔"}</h2>
-          <p>{recording ? "说完后再按同一快捷键，或点击下方「结束录音」立即成文。" : !speechReady ? apple ? "Apple 系统语音识别仅支持 macOS 桌面应用，可在服务设置中选择其他语音服务。" : "填写服务地址、模型名称和 API 密钥后，即可随时按快捷键口述。" : "在任意应用按快捷键直接说，松口自动整理并落到光标处；也可以提问或口述待办。"}</p>
+          <p>{recording ? "说完后再按同一快捷键，或点击下方「结束录音」立即成文。" : !speechReady ? apple ? "Apple 系统语音识别仅支持 macOS 桌面应用，可在服务设置中选择其他语音服务。" : "填写服务地址、模型名称和 API 密钥后，即可随时按快捷键口述。" : "在任意应用按快捷键直接说，松口自动整理并落到光标处；也可以随心问或口述待办。"}</p>
           <div className="hero-actions">
             <button className="button dark" onClick={() => startOrConfigure("dictation")} disabled={busy || locked("dictation")}>
               {recording && activeTrigger === "dictation" ? <Stop size={16} weight="fill" /> : <Microphone size={16} weight="fill" />}
@@ -872,7 +872,7 @@ function Overview({ onCopy, settings, setSettings, history, customSkills, online
             </button>
             <button className="button secondary" onClick={() => startOrConfigure("ask")} title={!speechReady ? "先设置语音服务" : !textReady ? "设置文字服务后可提问" : undefined} disabled={busy || locked("ask")}>
               <Command size={16} />
-              <span>{recording && activeTrigger === "ask" ? "结束提问" : "提问"}</span>
+              <span>{recording && activeTrigger === "ask" ? "结束提问" : "随心问"}</span>
               <kbd className="keycap-light">{displayShortcut(settings.askShortcut)}</kbd>
             </button>
             <button className="button secondary" onClick={() => startOrConfigure("action")} title={!speechReady ? "先设置语音服务" : (settings.actionType !== "todo" && !textReady) ? "设置文字服务后可使用这个动作" : undefined} disabled={busy || locked("action")}>
@@ -1060,7 +1060,9 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     kind: "delivery", requestId: "preview-delivery", question: "", status: "copied",
     message: "暂时无法确认输入框，已复制，可以粘贴",
     answer: "先完成本周的功能验证，再整理实际使用中发现的问题。周五前确定下周的安排，并同步给团队。",
-  } : { question: "下周的工作怎么安排？", answer: "先列出必须完成的事项，再按截止时间排优先级。", streaming: previewParams.get("streaming") === "1" } : null);
+  } : { question: "这段代码是什么意思？", answer: "它先取得用户列表，再逐一处理每个用户。第二行的缩进表示循环内执行的操作。", title: "随心问",
+    reference: previewParams.get("reference") === "unavailable" ? { status: "unavailable" } : { status: "selected", text: "users = load_users()\nfor user in users:\n    process(user)" },
+    streaming: previewParams.get("streaming") === "1" } : null);
   const answerCardRef = useRef(answerCard);
   answerCardRef.current = answerCard;
   const closeAnswerRef = useRef(() => {});
@@ -1085,6 +1087,8 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
   const eventRef = useRef(() => {});
   const toggleRef = useRef(() => {});
   const cancelRef = useRef(() => {});
+  const pendingInputRef = useRef(null);
+  const deliveryReceiptsRef = useRef(new Map());
   const stopRef = useRef(() => {});
   stateRef.current = state;
   settingsRef.current = settings;
@@ -1151,12 +1155,15 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     setPhase("choose-target");
     stateRef.current = "processing";
     setState("processing");
+    try { await cancelPendingInput(pendingInputRef, desktopInvoke); }
+    catch (error) { stateRef.current = "error"; setState("error"); notify(describeError(error), false); return; }
+    if (generation !== startGenerationRef.current) return;
     await desktopInvoke("hide_answer_card", {}, true).catch(() => {});
     setAnswerCard(null);
-    for (let remaining = 3; remaining > 0; remaining -= 1) {
+    for (let remaining = MANUAL_INSERT_DELAY_SECONDS; remaining > 0; remaining -= 1) {
       if (generation !== startGenerationRef.current) return;
       setCountdown(remaining);
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      await new Promise(resolve => setTimeout(resolve, MANUAL_INSERT_DELAY_MS));
     }
     if (generation !== startGenerationRef.current) return;
     setCountdown(null);
@@ -1218,6 +1225,8 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     pendingStopRef.current = false;
     const generation = ++startGenerationRef.current;
     try {
+      await cancelPendingInput(pendingInputRef, desktopInvoke);
+      if (generation !== startGenerationRef.current) return;
       await desktopInvoke("stop_learning_monitor", {}, true).catch(() => {});
       if (generation !== startGenerationRef.current) return;
       // 在目标应用仍是前台窗口时取一次身份；只写本地历史，不发给模型。
@@ -1254,7 +1263,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       if (!await pipeline.prepare(snapshot) || generation !== startGenerationRef.current) return;
       // UIA 提供方可能较慢，目标检查不阻塞麦克风开始采集。
       const recordingReady = recorder.start(snapshot.requestId, currentSettings.audioDeviceId, currentSettings.asrEndpoint, currentSettings.asrModel,
-        snapshot.intent === "dictation" && snapshot.processingMode === "smart" && currentSettings.textIncremental && !currentSettings.autoIntent, snapshot.intent, currentSettings.asrProvider, currentSettings.appleSpeechLocale, snapshot.hotWords);
+        snapshot.intent === "dictation" && snapshot.processingMode === "smart" && currentSettings.textIncremental, snapshot.intent, currentSettings.asrProvider, currentSettings.appleSpeechLocale, snapshot.hotWords);
       await Promise.all([targetReady, recordingReady]);
       if (generation !== startGenerationRef.current) return;
       startingRef.current = false;
@@ -1298,6 +1307,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
   };
 
   const cancelTask = ({ preserveAudio = false } = {}) => {
+    void cancelPendingInput(pendingInputRef, desktopInvoke).catch((error) => notify(describeError(error), false));
     setCountdown(null);
     pendingStopRef.current = false;
     stateRef.current = "idle";
@@ -1345,6 +1355,18 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
   eventRef.current = (event) => {
     if (!event) return;
     if (event.type === "text-preview") { setTextPreview(event.text || ""); return; }
+    if (event.type === "answer-preview") {
+      const card = { question: event.question, answer: event.text, reference: event.reference,
+        requestId: event.requestId, kind: "ask", title: "随心问", streaming: true };
+      setAnswerCard(card);
+      if (isTauri() && dismissedCardIdRef.current !== card.requestId) {
+        if (streamingAnswerIdRef.current !== card.requestId) {
+          streamingAnswerIdRef.current = card.requestId;
+          desktopInvoke("show_answer_card", card, true).catch(error => notify(describeError(error), false));
+        } else emit("answer-preview", card).catch(() => {});
+      }
+      return;
+    }
     if (event.type === "state") {
       setState("processing");
       setPhase(event.phase || "asr");
@@ -1354,7 +1376,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       setState("error");
       notify(event.message, false);
       if (event.stage === "asr" && event.audioSessionId) {
-        setPendingFailure({ kind: "asr", errorKind: event.errorKind, partialText: event.partialText || "", audioSessionId: event.audioSessionId, audioMs: event.audioMs, intent: event.intent, skillId: event.skillId, skillDelivery: event.skillDelivery, windowContext: event.windowContext, message: event.message });
+        setPendingFailure({ kind: "asr", errorKind: event.errorKind, partialText: event.partialText || "", audioSessionId: event.audioSessionId, audioMs: event.audioMs, intent: event.intent, skillId: event.skillId, skillDelivery: event.skillDelivery, windowContext: event.windowContext, reference: event.reference, message: event.message });
         refreshRecoverableAudio();
       }
       return;
@@ -1367,12 +1389,15 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         skillDelivery: event.skillDelivery,
         translationLanguage: event.translationLanguage,
         rawText: event.rawText,
+        reference: event.reference,
         audioMs: (event.timings && event.timings.audioMs) || 0,
         message: event.message,
         windowContext: event.windowContext,
       });
-      if (event.intent === "ask" && answerCardRef.current?.requestId === event.requestId) {
-        const card = { ...answerCardRef.current, streaming: false, error: event.message };
+      if (event.intent === "ask") {
+        const card = { question: event.rawText, reference: event.reference, requestId: event.requestId,
+          answer: answerCardRef.current?.requestId === event.requestId ? answerCardRef.current.answer : "",
+          kind: "ask", title: "随心问", streaming: false, error: event.message };
         setAnswerCard(card);
         if (isTauri()) desktopInvoke("show_answer_card", card, true).catch(() => {});
       }
@@ -1382,7 +1407,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     if (event.type === "answer") {
       const historyId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const sourceRef = `withtype://history/${historyId}`;
-      const card = { question: event.question, answer: event.text, requestId: event.requestId, sourceRef, kind: event.intent || "ask", title: event.title || "提问", streaming: false };
+      const card = { question: event.question, answer: event.text, reference: event.reference, requestId: event.requestId, sourceRef, kind: event.intent || "ask", title: event.title || "随心问", streaming: false };
       setAnswerCard(card);
       if (isTauri() && dismissedCardIdRef.current !== card.requestId) desktopInvoke("show_answer_card", card, true).catch((error) => notify(describeError(error), false));
       const timings = event.timings || {};
@@ -1391,6 +1416,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         savedAt: Date.now(),
         text: event.text,
         rawText: event.question,
+        reference: event.reference,
         asrText: event.asrText ?? null,
         correctedText: event.correctedText,
         polishedText: event.polishedText,
@@ -1407,10 +1433,10 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       setPendingFailure(null);
       setState("done");
       setPhase("answer");
-      setTimeout(() => setState((current) => current === "done" ? "idle" : current), 680);
       return;
     }
     if (["done", "paste-failed", "archived-result"].includes(event.type)) {
+      const delivery = normalizeDelivery(deliveryReceiptsRef.current.get(event.requestId) || event.delivery);
       const timings = event.timings || {};
       const total = timings.stopToDeliveredMs ?? ((timings.encodeMs || 0) + (timings.asrMs || 0) + (timings.textMs || 0) + (timings.pasteMs || 0));
       const breakdown = breakdownOf(timings);
@@ -1418,6 +1444,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       const sourceRef = `withtype://history/${historyId}`;
       const entry = {
         id: historyId,
+        requestId: event.requestId,
         savedAt: Date.now(),
         text: event.text,
         time: historyTime(),
@@ -1430,7 +1457,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         correctedText: event.correctedText,
         polishedText: event.polishedText,
         warning: event.warning || null,
-        delivery: event.delivery,
+        delivery: { ...event.delivery, ...delivery },
         archived: event.type === "archived-result",
         audioSessionId: event.audioSessionId || null,
         windowContext: event.windowContext,
@@ -1439,11 +1466,15 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       if (event.type === "archived-result") return;
       setLastResult({ id: historyId, savedAt: entry.savedAt, text: event.text, ms: total, intent: event.intent, breakdown });
       setPendingFailure(null);
-      const delivery = normalizeDelivery(event.delivery);
+      pendingInputRef.current = delivery.status === "pending" ? event.requestId : null;
       const resultCard = { kind: "delivery", answer: event.text, question: "", status: delivery.status, message: event.message || delivery.message, requestId: event.requestId, sourceRef };
-      if (needsResultCard(delivery, nativePlatform)) {
+      if (needsResultCard(delivery)) {
         setAnswerCard(resultCard);
         if (isTauri()) desktopInvoke("show_delivery_card", { text: event.text, status: delivery.status, message: resultCard.message, requestId: event.requestId, sourceRef }, true).catch((error) => notify(describeError(error), false));
+      } else if (answerCardRef.current?.kind === "delivery") {
+        const previousRequestId = answerCardRef.current.requestId;
+        setAnswerCard(null);
+        if (isTauri()) desktopInvoke("hide_answer_card", { requestId: previousRequestId }, true).catch((error) => notify(describeError(error), false));
       }
       if (delivery.status === "retained") {
         stateRef.current = "error";
@@ -1452,9 +1483,9 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         return;
       }
       notify(event.warning ? `${delivery.message} · 已使用识别原文：${event.warning}` : delivery.message, !event.warning && delivery.status !== "sent");
-      setState("done");
+      stateRef.current = delivery.status === "pending" ? "pending" : "done";
+      setState(stateRef.current);
       setPhase(delivery.status);
-      setTimeout(() => setState((current) => (current === "done" ? "idle" : current)), 680);
     }
   };
 
@@ -1487,10 +1518,8 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
   useEffect(() => {
     if (!isTauri() || windowLabel !== "main") return undefined;
     const controller = createVoiceController({ invoke: desktopInvoke, listen,
-      onStatus: (status) => {
-        setControllerStatus(status);
-        if (status.message) notify(status.message, false);
-      },
+      onStatus: setControllerStatus,
+      onNotice: (message) => notify(message, false),
       onInterrupt: () => { cancelRef.current({ preserveAudio: true }); refreshRecoverableAudio(); },
       onAction: ({ action, text, inputToken }) => {
         if (action.startsWith("toggle-")) return toggleRef.current(action.slice(7), "", inputToken);
@@ -1516,7 +1545,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
 
   useEffect(() => {
     if (!isTauri() || windowLabel !== "main") return;
-    desktopInvoke("set_interaction_active", { active: state === "recording" || state === "processing" }, true)
+    desktopInvoke("set_interaction_active", { active: state === "recording" || state === "processing", waiting: state === "pending" }, true)
       .catch(() => notify("Esc 快捷键不可用，可以用悬浮条取消", false));
   }, [state, windowLabel]);
 
@@ -1836,6 +1865,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         customSkills: customSkillsRef.current,
         audioMs: pendingFailure.audioMs,
         windowContext: pendingFailure.windowContext,
+        reference: pendingFailure.reference,
       }) : pipeline.retry({
         intent: pendingFailure.intent,
         skillId: pendingFailure.skillId,
@@ -1845,6 +1875,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         customSkills: customSkillsRef.current,
         audioMs: pendingFailure.audioMs,
         windowContext: pendingFailure.windowContext,
+        reference: pendingFailure.reference,
         translationLanguage: pendingFailure.translationLanguage,
       });
       const result = await retry;
@@ -1869,6 +1900,8 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         // 重启后 pendingFailure 已丢，spool 里落盘的 intent 是唯一来源；
         // 老录音没有这份元数据，按听写处理。
         intent: item.intent || "dictation",
+        reference: pendingFailure?.audioSessionId === item.sessionId ? pendingFailure.reference
+          : history.find(entry => entry.audioSessionId === item.sessionId)?.reference,
         settings: { ...settingsRef.current, learnedEntries: vocabularyRef.current.entries },
         customSkills: customSkillsRef.current,
         audioMs: item.audioMs,
@@ -1931,12 +1964,6 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       const payload = event.payload || {};
       if (!payload.text || !pipeline.isCurrent(payload.requestId)) return;
       pipeline.acceptTextStream(payload);
-      const card = { question: payload.question, answer: payload.text, requestId: payload.requestId, kind: "ask", title: "提问", streaming: true };
-      setAnswerCard(card);
-      if (streamingAnswerIdRef.current !== payload.requestId) {
-        streamingAnswerIdRef.current = payload.requestId;
-        dismissedCardIdRef.current !== card.requestId && desktopInvoke("show_answer_card", card, true).catch((error) => notify(describeError(error), false));
-      }
     });
     const unlistenText = listen("text-stream", (event) => pipeline.acceptTextStream(event.payload || {}));
     const unlistenTranscript = listen("audio-transcript", (event) => pipeline.acceptTranscript(event.payload || {}));
@@ -1947,6 +1974,21 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       if (answerCardRef.current?.requestId === event.payload?.requestId) setAnswerCard(null);
     });
     const unlistenPhrase = listen("quick-phrase-result", (event) => notify(event.payload.message, event.payload.ok));
+    const unlistenDelivery = listen("input-delivery-result", (event) => {
+      const { sessionId, delivery: value } = event.payload || {};
+      if (!sessionId) return;
+      const delivery = normalizeDelivery(value);
+      const receipts = deliveryReceiptsRef.current;
+      receipts.set(sessionId, delivery);
+      if (receipts.size > 64) receipts.delete(receipts.keys().next().value);
+      setHistory((current) => current.map((entry) => entry.requestId === sessionId ? { ...entry, delivery: { ...entry.delivery, ...delivery } } : entry));
+      if (pendingInputRef.current !== sessionId) return;
+      pendingInputRef.current = null;
+      stateRef.current = delivery.status === "retained" ? "error" : "done";
+      setState(stateRef.current);
+      setPhase(delivery.status);
+      notify(delivery.message, delivery.status === "inserted");
+    });
     const unlistenShortcut = listen("shortcut-register-failed", (event) => {
       const list = Array.isArray(event.payload) ? event.payload : [];
       notify(list.length ? `快捷键注册失败：${list.join("；")}` : "快捷键注册失败", false);
@@ -1959,6 +2001,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       unlistenDismiss.then((fn) => fn());
       unlistenClose.then((fn) => fn());
       unlistenPhrase.then((fn) => fn());
+      unlistenDelivery.then((fn) => fn());
       unlistenShortcut.then((fn) => fn());
     };
   }, [windowLabel]);
@@ -1967,9 +2010,9 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     if (!isTauri() || windowLabel !== "answer") return undefined;
     const unlisten = listen("ask-answer", (event) => setAnswerCard(event.payload));
     const unlistenClose = listen("answer-window-close", () => closeAnswerRef.current());
-    const unlistenStream = listen("answer-stream", (event) => {
+    const unlistenStream = listen("answer-preview", (event) => {
       const payload = event.payload || {};
-      setAnswerCard((current) => current?.requestId === payload.requestId ? { ...current, answer: payload.text, streaming: true } : current);
+      setAnswerCard((current) => current?.requestId === payload.requestId ? payload : current);
     });
     desktopInvoke("get_answer_card", {}, null).then((card) => { if (card) setAnswerCard(card); }).catch(() => {});
     return () => { unlisten.then((fn) => fn()); unlistenStream.then((fn) => fn()); unlistenClose.then((fn) => fn()); };
@@ -1982,6 +2025,12 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     desktopInvoke("set_overlay_state", { state, intent, phase, countdown }, true)
       .catch((error) => notify(`录音浮窗显示失败：${describeError(error)}`, false));
   }, [state, intent, phase, countdown, windowLabel]);
+
+  useEffect(() => {
+    if (windowLabel !== "main" || state !== "done") return undefined;
+    const timer = setTimeout(() => setState((current) => current === "done" ? "idle" : current), OVERLAY_DISMISS_DELAYS.done);
+    return () => clearTimeout(timer);
+  }, [state, windowLabel]);
 
   useEffect(() => {
     if (!isTauri() || windowLabel !== "main" || state !== "recording") return;
@@ -2049,18 +2098,12 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
 
   closeAnswerRef.current = closeAnswer;
 
-  const followupAnswer = async ({ turns, question, onDelta }) => {
+  const followupAnswer = async ({ turns, question, reference, onDelta }) => {
     const current = settingsRef.current;
     if (!current.textEndpoint || !current.textModel) throw new Error("请先设置文字服务");
     const requestId = `followup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     followupRequestIdRef.current = requestId;
-    const system = buildMessages({ task: "ask", instruction: ASK_INSTRUCTION, rawText: turns[0]?.question || question })[0];
-    const messages = [system];
-    for (const turn of turns.slice(-8)) {
-      messages.push({ role: "user", content: String(turn.question).slice(0, 2000) });
-      if (turn.answer) messages.push({ role: "assistant", content: String(turn.answer).slice(0, 6000) });
-    }
-    messages.push({ role: "user", content: question.slice(0, 2000) });
+    const messages = buildAnswerFollowup({ turns, question, reference });
     const off = isTauri() ? await listen("answer-stream", (event) => {
       if (event.payload?.requestId === requestId) onDelta(event.payload.text);
     }) : () => {};
@@ -2140,6 +2183,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         customSkills: customSkillsRef.current,
         audioMs: 0,
         windowContext: item.windowContext,
+        reference: item.reference,
         preserveAudio: true,
       });
     } catch (error) { notify(describeError(error), false); }
@@ -2222,7 +2266,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
           </span>}
           <div className="topbar-shortcuts">
             <button className={`mini-shortcut${state === "recording" && currentTriggerRef.current === "dictation" ? " recording" : ""}`} title="语音输入" onClick={() => toggleTask("dictation")} disabled={state === "processing"}><Microphone size={15} weight="fill" />{displayShortcut(settings.shortcut)}</button>
-            <button className={`mini-shortcut${state === "recording" && currentTriggerRef.current === "ask" ? " recording" : ""}`} title="提问" onClick={() => toggleTask("ask")} disabled={state === "processing" || (state === "recording" && currentTriggerRef.current !== "ask")}><Command size={15} />{displayShortcut(settings.askShortcut)}</button>
+            <button className={`mini-shortcut${state === "recording" && currentTriggerRef.current === "ask" ? " recording" : ""}`} title="随心问" onClick={() => toggleTask("ask")} disabled={state === "processing" || (state === "recording" && currentTriggerRef.current !== "ask")}><Command size={15} />{displayShortcut(settings.askShortcut)}</button>
             <button className={`mini-shortcut${state === "recording" && currentTriggerRef.current === "action" ? " recording" : ""}`} title={actionName(settings, customSkills)} onClick={() => toggleTask("action")} disabled={state === "processing" || (state === "recording" && currentTriggerRef.current !== "action")}>{settings.actionType === "todo" ? <ClipboardText size={15} /> : <PuzzlePiece size={15} />}{displayShortcut(settings.actionShortcut)}</button>
           </div>
         </div>

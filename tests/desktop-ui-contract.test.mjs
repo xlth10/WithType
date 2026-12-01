@@ -129,5 +129,5 @@ test("icons, font licenses and portable archive paths stay in sync", async () =>
   const portable = await read("scripts/package-windows.ps1");
   assert.match(portable, /withtype-windows-x64-portable\.zip/);
   assert.match(portable, /\$members = @\([^\n]*\$fontLicenseDestination, \$fontCopyrightDestination, \$fontManifestDestination, \$appearanceDestination\)/);
-  assert.match(await read(".github/workflows/build-windows.yml"), /dist\/windows\/withtype-windows-x64-portable\.zip/);
+  assert.match(await read(".github/workflows/build-windows.yml"), /dist\/windows\/current\/public\//);
 });

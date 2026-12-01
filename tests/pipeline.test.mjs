@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AUTO_COMMAND_CONFIDENCE, classifyAsrError, createPipeline } from "../src/dictation/pipeline.js";
+import { classifyAsrError, createPipeline } from "../src/dictation/pipeline.js";
 
 test("ASR 错误分类区分认证、限流、格式与临时故障", () => {
   assert.equal(classifyAsrError("ASR 服务返回 HTTP 401 Unauthorized"), "auth");
@@ -304,7 +304,7 @@ test("取消后迟到的文字结果同样不上屏", async () => {
   assert.deepEqual(pasted, []);
 });
 
-test("auto 模式下高置信度命令走命令路径", async () => {
+test("旧 auto 设置不会把口述生成要求改成命令任务", async () => {
   const { pipeline, calls, pasted } = makePipeline({
     transcribe_audio: async () => ({ text: "帮我写封邮件给客户", durationMs: 120 }),
     process_text: async (payload) =>
@@ -316,14 +316,14 @@ test("auto 模式下高置信度命令走命令路径", async () => {
   const snapshot = pipeline.begin({ intent: "dictation", settings: { ...TEXT_SETTINGS, autoIntent: true } });
   const result = await pipeline.complete({ snapshot, audio: AUDIO });
 
-  assert.deepEqual(calls, ["transcribe_audio", "process_text", "process_text", "paste_text"]);
+  assert.deepEqual(calls, ["transcribe_audio", "paste_text"]);
   assert.equal(result.ok, true);
-  assert.equal(result.intent, "command");
-  assert.equal(result.text, "尊敬的客户：附件是本周进展。");
-  assert.deepEqual(pasted, ["尊敬的客户：附件是本周进展。"]);
+  assert.equal(result.intent, "dictation");
+  assert.equal(result.text, "帮我写封邮件给客户");
+  assert.deepEqual(pasted, ["帮我写封邮件给客户"]);
 });
 
-test("auto 模式下置信度不足按普通口述处理", async () => {
+test("旧 auto 设置不增加分类请求，词库仍正常纠正", async () => {
   const { pipeline, calls, pasted } = makePipeline({
     transcribe_audio: async () => ({ text: "快问三这个模型怎么样", durationMs: 120 }),
     process_text: async () => ({ text: '{"intent":"command","confidence":0.5}', durationMs: 50 }),
@@ -333,10 +333,9 @@ test("auto 模式下置信度不足按普通口述处理", async () => {
   const snapshot = pipeline.begin({ intent: "dictation", settings });
   const result = await pipeline.complete({ snapshot, audio: AUDIO });
 
-  assert.ok(0.5 < AUTO_COMMAND_CONFIDENCE);
   assert.equal(result.intent, "dictation");
   assert.equal(result.text, "Qwen3这个模型怎么样", "普通口述要经过词典替换");
-  assert.deepEqual(calls, ["transcribe_audio", "process_text", "paste_text"]);
+  assert.deepEqual(calls, ["transcribe_audio", "paste_text"]);
   assert.deepEqual(pasted, ["Qwen3这个模型怎么样"]);
 });
 
@@ -451,13 +450,13 @@ test("第三个入口翻译并输入译文", async () => {
   assert.deepEqual(pasted, ["We have a meeting tomorrow."]);
 });
 
-test("普通口述末尾的语言口令只翻译正文", async () => {
+test("明确翻译入口的语言口令只翻译正文", async () => {
   let sent;
   const { pipeline, pasted } = makePipeline({
     transcribe_audio: async () => ({ text: "明天开会，用日文。", durationMs: 120 }),
     process_text: async (payload) => { sent = payload.request; return { text: "明日会議があります。" }; },
   });
-  const snapshot = pipeline.begin({ intent: "dictation", settings: TEXT_SETTINGS });
+  const snapshot = pipeline.begin({ intent: "translate", settings: TEXT_SETTINGS });
   const result = await pipeline.complete({ snapshot, audio: AUDIO });
   assert.equal(result.intent, "translate");
   assert.equal(sent.rawText, "明天开会");

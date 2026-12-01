@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "deliver",
+  "type": "workflow",
+  "input": "E:\\Projects\\type\\docs\\design\\voice-ask-2026-10-29\\workflow.json",
+  "output": "E:\\Projects\\type\\docs\\design\\voice-ask-2026-10-29\\workflow.html",
+  "specification": {
+    "sha256": "4fe1777d867e140a25c5a26a9cdfd7d5ba86f9a61b786ad5230d8cf4c6a1d730",
+    "bytes": 2257
+  },
+  "artifact": {
+    "sha256": "98d1bf8a0f189c97eceffdbbc82801ef46268b4c9c7ec36f4e134fa497c6e54e",
+    "bytes": 708617
+  },
+  "validation": {
+    "checksPassed": 9,
+    "checkCount": 9,
+    "compositionProfile": "showcase",
+    "compositionStatus": "pass",
+    "errors": 0,
+    "warnings": 0
+  }
+}

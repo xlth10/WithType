@@ -37,7 +37,7 @@ $runner = Join-Path $optimized 'scripts/benchmark/run.mjs'
 foreach ($required in @($runner)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw 'The optimized checkout is missing benchmark scripts.' }
 }
-$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $shell = (Get-Process -Id $PID).Path
 $settings = Get-Content -Raw -Encoding UTF8 -LiteralPath $settingsFile | ConvertFrom-Json
 
@@ -106,7 +106,7 @@ try {
     if ($RunChecks) {
         Push-Location $optimized
         try {
-            $npm = (Get-Command npm.cmd -CommandType Application -ErrorAction Stop).Source
+            $npm = (Get-Command npm.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
             Require-CommandSuccess $npm @('test')
             Require-CommandSuccess 'cargo' @('test', '--manifest-path', 'src-tauri/Cargo.toml', '--features', 'benchmark', '--lib')
             $status['nativeUnitChecks'] = 'passed-on-windows'
@@ -125,6 +125,10 @@ try {
     }
     $nativeAdapter = (Resolve-Path -LiteralPath $NativeBenchmarkExe).Path
     $adapterCommand = ConvertTo-Json -InputObject @($nativeAdapter) -Compress
+    if ($PSVersionTable.PSVersion -lt [Version]'7.3') {
+        # Preserve JSON quotes; JSON-encode spaces to keep legacy passing from splitting the argument.
+        $adapterCommand = $adapterCommand.Replace(' ', '\u0020').Replace('"', '\"')
+    }
     foreach ($experiment in @(@{ label = 'baseline'; root = $baseline }, @{ label = 'optimized'; root = $optimized })) {
         $destination = Join-Path $output $experiment.label
         Require-CommandSuccess $node @(

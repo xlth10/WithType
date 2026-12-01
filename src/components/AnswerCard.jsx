@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ClipboardText, PaperPlaneTilt, X } from "@phosphor-icons/react";
+import { CaretRight, Check, ClipboardText, PaperPlaneTilt, X } from "@phosphor-icons/react";
 import { AppIcon } from "./AppIcon.jsx";
 import { MarkdownBody } from "./MarkdownBody.jsx";
 import { WithPinCandidates, WithPinDraft } from "./WithPin.jsx";
+import { MANUAL_INSERT_DELAY_SECONDS } from "../dictation/delivery.js";
+import { normalizeReference, referenceNotice } from "../text/askContext.js";
 
 /** A shared reading surface for answers, voice-to-todo confirmation, and reviewed Skill output. */
 export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert, withPin }) {
@@ -21,6 +23,8 @@ export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert, withPi
   const isDelivery = card?.kind === "delivery";
   const isSkill = card?.kind === "skill";
   const isTodo = card?.kind === "todo";
+  const reference = normalizeReference(card?.reference);
+  const referenceWarning = !isDelivery && !isSkill && !isTodo ? referenceNotice(reference) : "";
   const streaming = busy || Boolean(card?.streaming);
   const progressLabel = isSkill ? "正在整理" : "正在回答";
   const latestAnswer = [...turns].reverse().find((turn) => turn.answer)?.answer || "";
@@ -83,7 +87,7 @@ export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert, withPi
     setDraft(""); setError(""); setBusy(true); setCopied(false);
     setTurns((current) => [...current, { question, answer: "" }]);
     try {
-      const answer = await onFollowup({ turns: previous, question, onDelta: (text) => {
+      const answer = await onFollowup({ turns: previous, question, reference, onDelta: (text) => {
         if (generation !== generationRef.current) return;
         setTurns((current) => current.map((turn, i) => i === current.length - 1 ? { ...turn, answer: text } : turn));
       } });
@@ -106,7 +110,7 @@ export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert, withPi
   return <main className="answer-shell">
     <section className="answer-card" aria-label={isTodo ? "口述待办" : isDelivery ? "语音结果" : isSkill ? "按模板整理的结果" : "提问回答"}>
       <header data-tauri-drag-region>
-        <div className="answer-heading" data-tauri-drag-region><AppIcon size={34} className="answer-app-icon" /><div data-tauri-drag-region><strong data-tauri-drag-region>{card.title || (isTodo ? "口述待办" : isDelivery ? "语音结果" : isSkill ? "整理结果" : "提问")}</strong><small data-tauri-drag-region>{streaming ? progressLabel : isTodo ? "核对后按回车存入 WithPin" : isDelivery ? card.message : isSkill ? "整理完成 · 可复制或存为待办" : "可以继续追问"}</small></div></div>
+        <div className="answer-heading" data-tauri-drag-region><AppIcon size={34} className="answer-app-icon" /><div data-tauri-drag-region><strong data-tauri-drag-region>{card.title || (isTodo ? "口述待办" : isDelivery ? "语音结果" : isSkill ? "整理结果" : "随心问")}</strong><small data-tauri-drag-region>{streaming ? progressLabel : isTodo ? "核对后按回车存入 WithPin" : isDelivery ? card.message : isSkill ? "整理完成 · 可复制或存为待办" : "可以继续追问"}</small></div></div>
         <button className="icon-button" onClick={close} aria-label="关闭回答" title="关闭 · Esc"><X size={18} /></button>
       </header>
       {isTodo ? (withPin ? <div className="answer-content"><WithPinDraft text={latestAnswer} sourceRef={card.sourceRef} draftKey={card.requestId ? `todo:${card.requestId}` : undefined} connection={withPin} autoExtract defaultKeepSource={Boolean(card.sourceRef)} heading="口述待办 · WithPin" onClose={close} /></div>
@@ -119,6 +123,11 @@ export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert, withPi
         </>)
       : withPinDraft && withPin ? <div className="answer-content"><WithPinDraft text={withPinDraft} sourceRef={card.sourceRef} draftKey={card.requestId ? `answer:${card.requestId}` : undefined} connection={withPin} autoExtract defaultKeepSource={Boolean(card.sourceRef)} onClose={() => setWithPinDraft("")} /></div> : <>
       <div className="answer-content" ref={contentRef} onScroll={() => { const el = contentRef.current; followScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64; }} aria-live={streaming ? "polite" : "off"} aria-busy={streaming}>
+        {!isDelivery && !isSkill && !isTodo && reference.status === "selected" && <details className="answer-reference" key={card.requestId || card.question}>
+          <summary><CaretRight size={14} aria-hidden="true" /><span>引用</span><span className="answer-reference-excerpt">{reference.text.replace(/\s+/g, " ").trim()}</span></summary>
+          <pre>{reference.text}</pre>
+        </details>}
+        {referenceWarning && <p className="answer-reference-warning" role="status">{referenceWarning}</p>}
         {turns.map((turn, index) => {
           const isStreamingTurn = streaming && index === turns.length - 1;
           return <article className="answer-turn" key={index}>
@@ -137,7 +146,7 @@ export function AnswerCard({ card, onClose, onFollowup, onCopy, onInsert, withPi
         const selection = window.getSelection();
         const selected = contentRef.current?.contains(selection?.anchorNode) && contentRef.current?.contains(selection?.focusNode) ? selection.toString().trim() : "";
         setWithPinDraft(selected || latestAnswer);
-      }}>存为待办</button>}<button className={!onInsert ? "answer-primary" : undefined} onClick={copy} disabled={!latestAnswer}>{copied ? <Check size={16} /> : <ClipboardText size={16} />}{copied ? "已复制" : (isSkill || isDelivery) ? "复制结果" : "复制回答"}</button>{onInsert && <button className="answer-primary" onClick={() => onInsert(latestAnswer)} disabled={streaming || !latestAnswer}>3秒后输入</button>}</div></footer>
+      }}>存为待办</button>}<button className={!onInsert ? "answer-primary" : undefined} onClick={copy} disabled={!latestAnswer}>{copied ? <Check size={16} /> : <ClipboardText size={16} />}{copied ? "已复制" : (isSkill || isDelivery) ? "复制结果" : "复制回答"}</button>{onInsert && <button className="answer-primary" onClick={() => onInsert(latestAnswer)} disabled={streaming || !latestAnswer}>{MANUAL_INSERT_DELAY_SECONDS}秒后输入</button>}</div></footer>
       </>}
     </section>
   </main>;

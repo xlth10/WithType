@@ -1,0 +1,22 @@
+{
+  "diagram_type": "workflow",
+  "output": "E:/Projects/type/docs/design/ask-selection-2026-10-15/ask-selection.html",
+  "specification_sha256": "ecda7324576267eb002178847fb998950ef59be097299c4f0bf9b0f789d20fad",
+  "specification_bytes": 5442,
+  "artifact_sha256": "5f9b0af7ebbdc4c1b93d3b1e0d97da6189aa157f399f817122056abbc319291b",
+  "artifact_bytes": 718396,
+  "validation": "9/9 showcase, 0 errors, 0 warnings",
+  "visual_review": "passed",
+  "visual_review_evidence": [
+    "ask-selection.visual-check.1440x900.light.png",
+    "ask-selection.visual-check.2048x1320.dark.png"
+  ],
+  "containment_viewports": [
+    [1440, 900],
+    [1600, 1000],
+    [1920, 1080],
+    [2048, 1320]
+  ],
+  "correction_rounds": 1,
+  "implementation_status": "proposed interaction; application behavior has not been changed by this design task"
+}

@@ -163,7 +163,30 @@ struct ShortcutRegistry(Mutex<RegisteredShortcuts>);
 #[derive(Default)]
 struct ShortcutCaptureState(AtomicBool);
 #[derive(Default)]
-struct InteractionActiveState(AtomicBool);
+struct InteractionActiveState {
+    capturing: AtomicBool,
+    waiting: AtomicBool,
+}
+impl InteractionActiveState {
+    fn can_cancel(&self) -> bool {
+        self.capturing.load(Ordering::SeqCst) || self.waiting.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+    #[test]
+    fn pending_can_be_cancelled_without_becoming_an_active_recording() {
+        let state = InteractionActiveState::default();
+        assert!(!state.can_cancel());
+        state.waiting.store(true, Ordering::SeqCst);
+        assert!(state.can_cancel());
+        assert!(!state.capturing.load(Ordering::SeqCst));
+        state.waiting.store(false, Ordering::SeqCst);
+        assert!(!state.can_cancel());
+    }
+}
 
 #[derive(Default, Clone)]
 struct RegisteredShortcuts {
@@ -195,6 +218,24 @@ struct QuickPhraseState {
 struct FloatingContext {
     monitor: Option<tauri::Monitor>,
     overlay_state: Option<OverlayState>,
+}
+impl FloatingContext {
+    fn dismiss_overlay(&mut self, revision: u64) -> Option<OverlayState> {
+        let current = self.overlay_state.as_ref()?;
+        if current.revision == revision && current.state == "idle" {
+            return Some(current.clone());
+        }
+        if current.revision != revision || !matches!(current.state.as_str(), "done" | "error") {
+            return None;
+        }
+        let idle = OverlayState {
+            state: "idle".into(),
+            revision: revision + 1,
+            ..Default::default()
+        };
+        self.overlay_state = Some(idle.clone());
+        Some(idle)
+    }
 }
 #[derive(Default)]
 struct FloatingContextState(Mutex<FloatingContext>);
@@ -313,6 +354,8 @@ struct AnswerCardData {
     status: Option<String>,
     message: Option<String>,
     streaming: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<delivery::SelectionContext>,
 }
 
 /// 把配置里的字符串和插件回调拿到的 Shortcut 对比。
@@ -508,6 +551,7 @@ fn show_answer_card(
     kind: Option<String>,
     title: Option<String>,
     error: Option<String>,
+    reference: Option<delivery::SelectionContext>,
 ) -> Result<(), String> {
     let card = AnswerCardData {
         question,
@@ -520,6 +564,7 @@ fn show_answer_card(
         status: None,
         message: None,
         streaming: streaming.unwrap_or(false),
+        reference: reference.map(delivery::SelectionContext::normalized),
     };
     present_card(app, card)
 }
@@ -546,6 +591,7 @@ fn show_delivery_card(
             status: Some(status),
             message: Some(message),
             streaming: false,
+            reference: None,
         },
     )
 }
@@ -1044,13 +1090,16 @@ fn insert_quick_phrase(app: &AppHandle) {
             #[cfg(any(windows, target_os = "macos"))]
             {
                 let id = format!("phrase-{:?}", Instant::now());
-                delivery::capture(&id)?;
+                delivery::capture_phrase(&id)?;
                 #[cfg(windows)]
                 wait_for_phrase_keys(target)?;
                 correction_monitor::stop_learning_monitor();
                 let result = delivery::deliver(phrase.text, id, true, app.clone(), false)?;
-                if !result.pasted {
+                if !matches!(result.status.as_str(), "inserted" | "sent") {
                     return Err(result.message);
+                }
+                if result.status == "sent" {
+                    return Ok("已发送短语，请确认输入".into());
                 }
                 Ok(format!(
                     "已填入{}",
@@ -1080,11 +1129,14 @@ async fn capture_input_target(
     app: AppHandle,
     session_id: String,
     input_token: Option<String>,
+    include_selection: Option<bool>,
 ) -> Result<delivery::CaptureInfo, String> {
     background::require_task(&app, &session_id)?;
-    tauri::async_runtime::spawn_blocking(move || delivery::capture_target(&session_id, input_token))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        delivery::capture_target(&session_id, input_token, include_selection.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1230,19 +1282,19 @@ fn set_shortcut_capture_active(app: AppHandle, active: bool) {
 }
 
 #[tauri::command]
-fn set_interaction_active(app: AppHandle, active: bool) -> Result<(), String> {
-    let previous = app
-        .state::<InteractionActiveState>()
-        .0
-        .swap(active, Ordering::SeqCst);
-    if previous == active {
+fn set_interaction_active(app: AppHandle, active: bool, waiting: Option<bool>) -> Result<(), String> {
+    let state = app.state::<InteractionActiveState>();
+    let previous = state.can_cancel();
+    state.capturing.store(active, Ordering::SeqCst);
+    state.waiting.store(waiting.unwrap_or(false), Ordering::SeqCst);
+    let can_cancel = state.can_cancel();
+    if previous == can_cancel {
         return Ok(());
     }
-    if active {
+    if can_cancel {
         if let Err(error) = app.global_shortcut().register("Escape") {
-            app.state::<InteractionActiveState>()
-                .0
-                .store(false, Ordering::SeqCst);
+            state.capturing.store(false, Ordering::SeqCst);
+            state.waiting.store(false, Ordering::SeqCst);
             return Err(error.to_string());
         }
         Ok(())
@@ -1362,6 +1414,7 @@ struct OverlayState {
     intent: String,
     phase: String,
     countdown: Option<u32>,
+    revision: u64,
 }
 
 #[tauri::command]
@@ -1378,6 +1431,30 @@ fn get_overlay_state(app: AppHandle) -> Result<OverlayState, String> {
 }
 
 #[tauri::command]
+fn dismiss_overlay(app: AppHandle, revision: u64) -> Result<(), String> {
+    let context = app.state::<FloatingContextState>();
+    let mut context = context.0.lock().map_err(|error| error.to_string())?;
+    let terminal = context
+        .overlay_state
+        .as_ref()
+        .is_some_and(|state| state.state != "idle");
+    if let Some(idle) = context.dismiss_overlay(revision) {
+        if let Some(window) = app.get_webview_window("overlay") {
+            if terminal {
+                window
+                    .emit("dictation-state", idle)
+                    .map_err(|error| error.to_string())?;
+            }
+            #[cfg(windows)]
+            overlay_windows::hide(window.hwnd().map_err(|error| error.to_string())?.0 as isize)?;
+            #[cfg(not(windows))]
+            window.hide().map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn set_overlay_state(
     app: AppHandle,
     state: String,
@@ -1385,11 +1462,12 @@ fn set_overlay_state(
     phase: Option<String>,
     countdown: Option<u32>,
 ) -> Result<(), String> {
-    let payload = OverlayState {
+    let mut payload = OverlayState {
         state: state.clone(),
         intent: intent.unwrap_or_default(),
         phase: phase.unwrap_or_default(),
         countdown,
+        revision: 0,
     };
     let new_session = {
         let context = app.state::<FloatingContextState>();
@@ -1397,22 +1475,40 @@ fn set_overlay_state(
         let fresh = context.overlay_state.as_ref().is_none_or(|previous| {
             previous.state == "idle" || (state == "recording" && previous.state != "recording")
         });
+        payload.revision = context
+            .overlay_state
+            .as_ref()
+            .map_or(1, |previous| previous.revision + 1);
         context.overlay_state = Some(payload.clone());
         fresh
     };
     if let Some(window) = app.get_webview_window("overlay") {
-        window
-            .emit("dictation-state", payload)
-            .map_err(|error| error.to_string())?;
-        if state == "idle" {
-            window.hide().map_err(|error| error.to_string())?;
-        } else {
+        if state != "idle" {
             if let Some(monitor) = floating_monitor(&app, &window, new_session) {
                 place_floating(&window, &monitor, floating::Surface::Hud)?;
             }
             window
                 .set_always_on_top(true)
                 .map_err(|error| error.to_string())?;
+        }
+        let context = app.state::<FloatingContextState>();
+        let context = context.0.lock().map_err(|error| error.to_string())?;
+        if context
+            .overlay_state
+            .as_ref()
+            .is_none_or(|current| current.revision != payload.revision)
+        {
+            return Ok(());
+        }
+        window
+            .emit("dictation-state", payload)
+            .map_err(|error| error.to_string())?;
+        if state == "idle" {
+            #[cfg(windows)]
+            overlay_windows::hide(window.hwnd().map_err(|error| error.to_string())?.0 as isize)?;
+            #[cfg(not(windows))]
+            window.hide().map_err(|error| error.to_string())?;
+        } else {
             #[cfg(windows)]
             overlay_windows::show(window.hwnd().map_err(|e| e.to_string())?.0 as isize)?;
             #[cfg(not(windows))]
@@ -1486,8 +1582,7 @@ pub fn run() {
                         if event.state() == ShortcutState::Pressed
                             && app
                                 .state::<InteractionActiveState>()
-                                .0
-                                .load(Ordering::SeqCst)
+                                .can_cancel()
                             && !app.state::<ShortcutCaptureState>().0.load(Ordering::SeqCst)
                         {
                             background::trigger(app, "cancel-recording");
@@ -1776,6 +1871,7 @@ pub fn run() {
             get_phrase_shortcut_status,
             set_overlay_state,
             get_overlay_state,
+            dismiss_overlay,
             text_api::save_text_api_key,
             text_api::test_text_connection,
             text_api::process_text,
@@ -1810,6 +1906,61 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::{FloatingContext, OverlayState};
+
+    #[test]
+    fn only_current_terminal_feedback_can_be_dismissed() {
+        for state in ["done", "error"] {
+            let mut context = FloatingContext {
+                overlay_state: Some(OverlayState {
+                    state: state.into(),
+                    revision: 2,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(context.dismiss_overlay(1).is_none());
+            assert_eq!(context.overlay_state.as_ref().unwrap().state, state);
+            let idle = context.dismiss_overlay(2).unwrap();
+            assert_eq!(idle.state, "idle");
+            assert_eq!(idle.revision, 3);
+            assert!(context.dismiss_overlay(2).is_none());
+        }
+    }
+
+    #[test]
+    fn delayed_feedback_cannot_dismiss_active_recording_or_processing() {
+        for state in ["recording", "processing"] {
+            let mut context = FloatingContext {
+                overlay_state: Some(OverlayState {
+                    state: state.into(),
+                    revision: 2,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(context.dismiss_overlay(2).is_none());
+            assert_eq!(context.overlay_state.as_ref().unwrap().state, state);
+        }
+    }
+
+    #[test]
+    fn idle_visibility_cleanup_does_not_emit_another_state_revision() {
+        let mut context = FloatingContext {
+            overlay_state: Some(OverlayState {
+                state: "idle".into(),
+                revision: 2,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(context.dismiss_overlay(2).unwrap().revision, 2);
+        assert_eq!(context.dismiss_overlay(2).unwrap().revision, 2);
+    }
 }
 
 #[cfg(test)]

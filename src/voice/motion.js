@@ -3,6 +3,9 @@
 const PAPER = "#fbfbfa";
 const INK = "#41433f";
 const SOFT_INK = "#777a74";
+const DARK_PAPER = "#32352e";
+const DARK_INK = "#f8f7ef";
+const DARK_SOFT_INK = "#c3bfb0";
 const clamp = (value, min = 0, max = 1) => Math.min(max, Math.max(min, value));
 
 function mixColor(from, to, amount) {
@@ -75,7 +78,10 @@ export function advanceEngine(engine, input, elapsed, reducedMotion = false) {
   }
 }
 
-export function inkBeads(engine) {
+export function inkBeads(engine, { dark = false } = {}) {
+  const paper = dark ? DARK_PAPER : PAPER;
+  const ink = dark ? DARK_INK : INK;
+  const softInk = dark ? DARK_SOFT_INK : SOFT_INK;
   // Canvas is 60×20; the ink itself spans 55.4×15.6 around (cx, cy), so this
   // leaves ~2px of breathing room on each side. 平移这两个常量时，
   // VoiceMotion.jsx 的 60/20 与 styles.css / tauri.conf.json 的窗口尺寸必须同步，
@@ -95,22 +101,23 @@ export function inkBeads(engine) {
   const outerRadiusY = Math.min(1.1 + outer * 6.2, centerRadius * 0.6);
   const commands = [
     { type: "ellipse", cx, cy, rx: centerRadius, ry: centerRadius,
-      fill: mixColor(PAPER, INK, (0.84 + 0.08 * current) * (1 - engine.done)) },
+      fill: mixColor(paper, ink, (0.84 + 0.08 * current) * (1 - engine.done)) },
   ];
   for (const side of [-1, 1]) {
     const innerStrength = (visible * (0.24 + 0.67 * inner) + working * (0.22 + 0.12 * Math.sin(engine.phase * 1.5 + side))) * (1 - engine.done);
     commands.push({ type: "ellipse", cx: cx + side * 14, cy, rx: 1.4 + inner * 2.1, ry: innerRadiusY,
-      fill: mixColor(PAPER, INK, innerStrength) });
+      fill: mixColor(paper, ink, innerStrength) });
     commands.push({ type: "ellipse", cx: cx + side * 25, cy, rx: 1.1 + outer * 1.6, ry: outerRadiusY,
-      fill: mixColor(PAPER, SOFT_INK, visible * (0.18 + 0.58 * outer) * (1 - engine.done)) });
+      fill: mixColor(paper, softInk, visible * (0.18 + 0.58 * outer) * (1 - engine.done)) });
   }
   return commands;
 }
 
 
 /** HUD feedback stays on the same five mirrored ink beads through every state. */
-export function hudBeads(engine) {
-  const base = inkBeads(engine);
+export function hudBeads(engine, { dark = false } = {}) {
+  const ink = dark ? DARK_INK : INK;
+  const base = inkBeads(engine, { dark });
   const current = engine.sampleValues[0];
   const visible = clamp(Math.max(...engine.sampleValues) * 3);
   const p = engine.reducedMotion ? Number(engine.mode === "processing") : engine.processing;
@@ -156,7 +163,7 @@ export function hudBeads(engine) {
     const strokeOpacity = [0.88, 0.68, 0.42][rank] * e;
     if (fillOpacity < 0.005 && strokeOpacity < 0.005) continue;
     shapes.push({ type: "ellipse", cx: 30 + side * distance, cy, rx, ry,
-      fill: INK, fillOpacity, stroke: INK, strokeOpacity, lineWidth: [0.85, 0.75, 0.65][rank] });
+      fill: ink, fillOpacity, stroke: ink, strokeOpacity, lineWidth: [0.85, 0.75, 0.65][rank] });
   }
   return shapes;
 }

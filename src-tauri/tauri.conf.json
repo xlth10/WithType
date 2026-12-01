@@ -12,9 +12,11 @@
   },
   "app": {
     "withGlobalTauri": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
+        "backgroundThrottling": "disabled",
         "title": "WithType",
         "width": 1060,
         "height": 720,
@@ -23,7 +25,6 @@
         "center": true,
         "decorations": true,
         "resizable": true,
-        "theme": "Light",
         "zoomHotkeysEnabled": false,
         "backgroundColor": "#f8f7ef",
         "visible": false
@@ -42,7 +43,6 @@
         "resizable": false,
         "focus": false,
         "focusable": false,
-        "theme": "Light",
         "zoomHotkeysEnabled": false,
         "backgroundColor": "#00000000"
       },
@@ -60,7 +60,6 @@
         "minHeight": 320,
         "transparent": true,
         "shadow": false,
-        "theme": "Light",
         "zoomHotkeysEnabled": false,
         "backgroundColor": "#00000000"
       }

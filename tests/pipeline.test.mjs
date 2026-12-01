@@ -150,6 +150,48 @@ function findEvent(events, type) {
   return events.find((event) => event.type === type) || null;
 }
 
+test("Apple 转写使用录音开始时的识别方式与语言快照，不要求网络服务配置", async () => {
+  for (const native of [false, true]) {
+    let request;
+    const command = native ? "transcribe_native_audio" : "transcribe_audio";
+    const { pipeline, pasted, calls } = makePipeline({
+      [command]: async (payload) => { request = payload.request; return { text: "这是本机识别结果", durationMs: 42 }; },
+      release_native_audio: async () => {},
+    });
+    const settings = { ...LOCAL_SETTINGS, asrProvider: "apple", appleSpeechLocale: "zh-CN", asrEndpoint: "", asrModel: "" };
+    const snapshot = pipeline.begin({ intent: "dictation", settings });
+    settings.asrProvider = "openai";
+    settings.appleSpeechLocale = "en-US";
+    const result = await pipeline.complete({ snapshot, audio: native ? { nativeSessionId: "apple-session", audioMs: 1000 } : AUDIO });
+    assert.equal(result.ok, true);
+    assert.equal(request.provider, "apple");
+    assert.equal(request.locale, "zh-CN");
+    assert.equal(request.endpoint, "");
+    assert.equal(request.model, "");
+    assert.deepEqual(pasted, ["这是本机识别结果"]);
+    assert.ok(calls.includes(command));
+    if (native) assert.equal(request.sessionId, "apple-session");
+  }
+});
+
+test("Apple 识别取消后迟到的文本不得输入或写历史", async () => {
+  let finish, started;
+  const didStart = new Promise((resolve) => { started = resolve; });
+  const { pipeline, pasted, events } = makePipeline({
+    transcribe_native_audio: async () => { started(); return new Promise((resolve) => { finish = resolve; }); },
+    cancel_paste: async () => {}, cancel_audio_session: async () => {}, cancel_text_request: async () => {},
+  });
+  const snapshot = pipeline.begin({ intent: "dictation", settings: { ...LOCAL_SETTINGS, asrProvider: "apple", appleSpeechLocale: "zh-CN" } });
+  const completion = pipeline.complete({ snapshot, audio: { nativeSessionId: "apple-cancel", audioMs: 1000 } });
+  await didStart;
+  pipeline.cancel();
+  finish({ text: "这段不该出现", durationMs: 50 });
+  const result = await completion;
+  assert.equal(result.stale, true);
+  assert.deepEqual(pasted, []);
+  assert.ok(!events.some((event) => event.type === "result" || event.type === "archived-result"));
+});
+
 test("粘贴失败保留最终结果并退出处理中，命令原句不会被当成正文", async () => {
   const events = [];
   const pipeline = createPipeline({
@@ -582,7 +624,7 @@ test("skill 模式选中内置 Skill 时把它的说明发给文字模型", asyn
   assert.deepEqual(pasted, ["已完成：月底交付准备"]);
   assert.equal(sent.task, "skill");
   assert.equal(sent.skillId, "builtin.report");
-  assert.equal(sent.messages.length, 4);
+  assert.equal(sent.messages.length, 2);
   assert.ok(sent.messages[0].content.includes(BUILTIN_SKILLS[1].instruction));
   assert.ok(!sent.messages[0].content.includes("嗯那个月底要交付"), "原文不能进 system 消息");
 });
@@ -609,7 +651,7 @@ test("润色与其自定义副本在普通输入中处理短句，保留问句�
     assert.equal(sent.task, "skill");
     assert.equal(sent.skillId, skill.id);
     assert.ok(sent.messages[0].content.includes(polish.instruction));
-    assert.ok(sent.messages.at(-1).content.includes(rawText));
+    assert.ok(sent.messages[1].content.includes(rawText));
     assert.equal(result.text, output);
     assert.deepEqual(pasted, [output]);
     assert.deepEqual(settings, before);
@@ -751,8 +793,8 @@ test("sample 预览只装配消息，完全不发请求", async () => {
 
   assert.equal(result.ok, true);
   assert.equal(result.sample, true);
-  assert.equal(result.messages.length, 4);
-  assert.deepEqual(result.messages.map((message) => message.role), ["system", "user", "assistant", "user"]);
+  assert.equal(result.messages.length, 2);
+  assert.deepEqual(result.messages.map((message) => message.role), ["system", "user"]);
   assert.deepEqual(calls, [], "样例预览不产生任何后端调用");
 });
 

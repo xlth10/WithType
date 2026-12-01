@@ -21,7 +21,16 @@ test("missing native result and key submission never claim confirmed insertion",
   assert.equal(normalizeDelivery(undefined).status, "retained");
   const sent = normalizeDelivery({ status: "sent", pasted: true, copied: true });
   assert.equal(sent.pasted, false);
-  assert.equal(needsResultCard(sent), true);
+  assert.equal(needsResultCard(sent, "macos"), false, "Mac 已发送粘贴且已复制时不弹出卡片");
+  assert.equal(needsResultCard(sent, "windows"), true, "Windows 保留现有行为");
+});
+
+test("Mac keeps the result card for copy-only, failed or unrecoverable delivery", () => {
+  assert.equal(needsResultCard({ status: "inserted", pasted: true }, "macos"), false);
+  assert.equal(needsResultCard({ status: "sent", copied: false }, "macos"), true);
+  assert.equal(needsResultCard({ status: "copied", copied: true }, "macos"), true);
+  assert.equal(needsResultCard({ status: "retained", copied: false }, "macos"), true);
+  assert.equal(needsResultCard(normalizeDelivery(undefined), "macos"), true);
 });
 
 test("unconfirmed paste keeps complete body and provides recovery outcome", async () => {

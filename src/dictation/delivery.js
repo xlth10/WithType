@@ -24,8 +24,14 @@ export async function copyResult(invoke, text, sessionId) {
 
 export function recentResult(history) {
   const entry = history.find(item => !item.archived && typeof item.text === "string" && item.text.trim());
-  return entry ? { text: entry.text, intent: entry.intent, ms: entry.ms, breakdown: entry.breakdown,
+  return entry ? { id: entry.id, text: entry.text, intent: entry.intent, ms: entry.ms, breakdown: entry.breakdown,
     delivery: entry.delivery, savedAt: entry.savedAt } : null;
 }
 
-export function needsResultCard(delivery) { return delivery?.status !== "inserted"; }
+export function needsResultCard(delivery, platform) {
+  // macOS may not expose an AX value even after the paste was sent. Keep
+  // the outcome unconfirmed, but avoid interrupting typing with a large card
+  // when a recoverable copy was successfully created.
+  if (platform === "macos" && delivery?.status === "sent" && delivery.copied === true) return false;
+  return delivery?.status !== "inserted";
+}

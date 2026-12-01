@@ -14,16 +14,17 @@ test("desktop bundles the same Vite frontend used by browser preview", async () 
   assert.equal(config.build.frontendDist, "../dist/client");
   assert.match(await read("vite.config.mjs"), /outDir:\s*["']dist\/client["']/);
   const main = await read("src/main.jsx");
-  assert.match(main, /import\s+\{\s*App\s*\}\s+from\s+["']\.\/App\.jsx["']/);
+  assert.match(main, /import\(["']\.\/App\.jsx["']\)/);
+  assert.match(await read("src/ui/MainSurface.jsx"), /import\s+\{\s*App\s*\}\s+from\s+["']\.\.\/App\.jsx["']/);
   assert.match(main, /import\s+["']\.\/styles\.css["']/);
   assert.match(main, /document\.documentElement\.dataset\.surface\s*=\s*surface/);
 });
 
-test("three native windows keep design sizes, light theme and neutral zoom", async () => {
+test("three native windows keep design sizes, system theme and neutral zoom", async () => {
   const expected = { main: [1060, 720], overlay: [140, 64], answer: [460, 520] };
   for (const window of config.app.windows) {
     assert.deepEqual([window.width, window.height], expected[window.label]);
-    assert.equal(window.theme, "Light");
+    assert.equal(window.theme, undefined);
     assert.equal(window.zoomHotkeysEnabled, false);
     if (window.label !== "main") {
       assert.equal(window.transparent, true);

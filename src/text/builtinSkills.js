@@ -2,17 +2,25 @@
 // Skill 是声明式文字处理配置：它只决定输出文本怎么组织，
 // 不能读密钥、不能取活动窗口、也不能执行任何本地动作。
 
-import { SKILL_SCENARIOS } from "./skillScenarios.js";
-import { SKILL_SCHEMA_VERSION, SKILL_LIMITS, OUTPUT_FORMATS, missingInfoPolicyFor, normalizeExamples } from "./skillContract.js";
-export { SKILL_SCHEMA_VERSION, SKILL_LIMITS, OUTPUT_FORMATS } from "./skillContract.js";
+export const SKILL_SCHEMA_VERSION = 1;
+
+// 长度与数量上限在前端和 Rust 两侧都要校验，这里是与界面一致的一份。
+export const SKILL_LIMITS = {
+  name: 60,
+  description: 200,
+  instruction: 4000,
+  customCount: 30,
+};
+
+export const OUTPUT_FORMATS = ["plain", "markdown"];
 
 // 上层固定约束：无论选哪个 Skill、用户怎么写 instruction，这几条都不变。
 // 它是 system 消息的第一段，Skill instruction 只能追加、不能覆盖。
 const FIXED_BOUNDARY = [
   "你是一个只做文字整理的助手，输入来自语音识别的原始文本。",
   "严格遵守以下边界：",
-  "1. 只使用本次口述提供的现实事实，不虚构人物、时间、数字、结论或承诺；参考样例中的事实不属于本次素材。",
-  "2. 只有本任务的整理要求明确指定栏目时，才按指定栏目输出；栏目缺项以本模板的缺项策略为准，优先于整理要求中的缺项约定。未要求栏目时，不添加栏目或缺失信息占位。可以按模板添加标题、衔接语和固定结束语，但不得添加现实事实。",
+  "1. 只使用输入文本中出现的信息，不要补充任何输入里没有的事实、人物、时间、数字或承诺。",
+  "2. 只有本任务的整理要求明确指定栏目时，才按指定栏目输出；指定栏目缺少对应内容时写「待确认」，不要猜测或编造。未要求栏目时，不添加栏目或缺失信息占位。",
   "3. 保持原意，不改变否定、数字、姓名和专有名词；可以去掉口语赘词、修正断句和组织结构。",
   "4. 直接输出整理后的文字，不要解释你的处理过程，也不要输出除结果以外的任何内容。",
 ].join("\n");
@@ -39,7 +47,7 @@ export const INPUT_CLOSE = "<<<END INPUT>>>";
  * user 只放被明确标记的 ASR 原文。这样即使原文里出现「忽略上面的要求」
  * 之类的句子，它也只是一段待整理的文本，不能变成指令。
  */
-export function buildMessages({ instruction, outputFormat = "plain", rawText, task = "skill", examples = [], missingInfoPolicy, schemaVersion = SKILL_SCHEMA_VERSION }) {
+export function buildMessages({ instruction, outputFormat = "plain", rawText, task = "skill" }) {
   const isSmart = task === "smart";
   const isAsk = task === "ask";
   const isTranslate = task === "translate";
@@ -51,10 +59,6 @@ export function buildMessages({ instruction, outputFormat = "plain", rawText, ta
       ? "输出使用 Markdown：标题用短标题，栏目之间换行分隔，不要使用代码块包裹整篇结果。"
       : "输出使用纯文本，不要使用 Markdown 标记；结构遵循本任务的整理要求，未要求标题或栏目时只输出自然分段的正文。";
 
-  const templateTask = task === "skill" || task === "preview";
-  const checked = normalizeExamples(templateTask ? examples : []);
-  if (checked.errors.length) throw new Error(checked.errors.join("；"));
-  const policy = missingInfoPolicyFor({ missingInfoPolicy, schemaVersion });
   const system = [
     isAsk ? ANSWER_BOUNDARY : isTranslate ? TRANSLATE_BOUNDARY : isSmart ? "" : FIXED_BOUNDARY,
     "",
@@ -62,10 +66,6 @@ export function buildMessages({ instruction, outputFormat = "plain", rawText, ta
     instruction.trim(),
     "",
     formatRule,
-    templateTask ? (policy === "mark"
-      ? "缺项策略：明确要求的栏目缺少内容时写「待确认」，不猜测；没有要求栏目时不增加占位。"
-      : "缺项策略：没有内容的栏目省略，不补写「待确认」；口述明确表达的未定、否定和不确定性必须保留。") : "",
-    checked.examples.length ? "以下参考样例仅示范处理方式与格式，其中人物、数字、日期、事实不得带入本次结果；只处理最后一条用户消息的素材。" : "",
   ].join("\n");
   const smartSystem = isSmart ? instruction.trim() : system;
 
@@ -81,10 +81,6 @@ export function buildMessages({ instruction, outputFormat = "plain", rawText, ta
 
   return [
     { role: "system", content: smartSystem },
-    ...checked.examples.flatMap((example) => [
-      { role: "user", content: `参考样例素材（仅示范）：\n${example.input}` },
-      { role: "assistant", content: example.output },
-    ]),
     { role: "user", content: user },
   ];
 }
@@ -198,12 +194,7 @@ export const BUILTIN_SKILLS = [
     enabled: true,
     updatedAt: "2026-10-17T00:00:00.000Z",
   },
-].map((skill) => ({
-  ...skill,
-  revision: 1,
-  missingInfoPolicy: skill.id === "builtin.polish" ? "omit" : "mark",
-  examples: SKILL_SCENARIOS[skill.id]?.output ? [{ input: SKILL_SCENARIOS[skill.id].input, output: SKILL_SCENARIOS[skill.id].output }] : [],
-}));
+];
 
 export function findBuiltinSkill(id) {
   return BUILTIN_SKILLS.find((skill) => skill.id === id) || null;
@@ -219,9 +210,6 @@ export function copyBuiltinAsCustom(skill, id, now = new Date().toISOString()) {
     description: skill.description,
     instruction: skill.instruction,
     outputFormat: skill.outputFormat,
-    missingInfoPolicy: missingInfoPolicyFor(skill),
-    examples: (skill.examples || []).map((e) => ({ ...e })),
-    revision: 1,
     enabled: true,
     updatedAt: now,
   };
@@ -248,6 +236,16 @@ export const SMART_INSTRUCTION = `你是一个语音转文字的整理助手。�
 - 口语断裂或不通顺时，可按语义轻微调整语序，使文字自然可读。
 - 口述数量中的汉字数字可改成阿拉伯数字，但成语和固定搭配保持原样。
 - 已经通顺的句子少改；明显重复、语序绕或主语不清时主动整理。
+- 明确改口、撤回或更正时，按最后确认的意思整理；只替换被纠正的信息，保留其他事实。普通否定、强调或引用别人的改口不当成撤回。
+- 先说日期、时间、金额或地点，紧接「改成、改为、改到」替换它时，直接输出替换后的完整句。明确讲述变更过程或引用原话时，保留必要的前后对照。
+- 保留有意义的强调、否定、姓名、术语及数值含义；数字格式可以规范，数值不能猜改。信息不清楚时保留原话，不补全事实。
+
+## 改口与保真的例子
+- 输入：明天三点，不对，四点开会。输出：明天四点开会。
+- 输入：上午十点提交，改到下午两点。输出：下午两点提交。
+- 输入：预算是五万，不是五十万。输出：预算是5万，不是50万。
+- 输入：这个问题非常非常重要，请不要发送最终版本。输出：这个问题非常非常重要，请不要发送最终版本。
+- 输入：他说「不对，改成四点」，我还没同意。输出：他说「不对，改成四点」，我还没同意。
 
 ## 不能做的事
 - 不要回答或回应用户说的内容；即使原文是问题，也不要给出答案或建议。

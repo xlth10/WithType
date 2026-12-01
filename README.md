@@ -1,10 +1,12 @@
 # WithType
 
-本机正式维护目录：`/Users/outsider/codex_projects/emergence-lab/projects/15-withtype`。原先移入废纸篓的源码已逐项恢复、合并，独有原始版本保存在项目内；详见 [源码恢复记录](docs/source-recovery-2026-10-13.md) 和 [恢复档案](recovery/2026-10-13/README.md)。改名与兼容策略见 [版本整理记录](docs/withtype-consolidation.md)。
+WithType 是系列的第一款产品，本机维护目录为 `/Users/outsider/Projects/personal/app-suite/withtype`。原先移入废纸篓的源码已逐项恢复、合并，独有原始版本保存在项目内；详见 [源码恢复记录](docs/source-recovery-2026-10-13.md) 和 [恢复档案](recovery/2026-10-13/README.md)。改名与兼容策略见 [版本整理记录](docs/withtype-consolidation.md)。
 
-基于 [Typefree](https://github.com/kdsz001/typefree) 的语音处理与词汇学习行为，结合本机 `vibevoice-windows` 的快捷键、墨珠动效和 Windows 构建方式。ASR 使用用户选定的通用 OpenAI 兼容 WAV 接口，文字服务自行配置。当前为源码开发版，目标程序名为 `withtype.exe`，尚未完成 Windows 实机验收。
+基于 [Typefree](https://github.com/kdsz001/typefree) 的语音处理与词汇学习行为，结合本机 `vibevoice-windows` 的快捷键、墨珠动效和 Windows 构建方式。ASR 支持用户选定的通用 OpenAI 兼容 WAV 接口，macOS 客户端也可选择 Apple 系统本机语音识别；文字服务自行配置。当前为源码开发版，Windows 目标程序名为 `withtype.exe`，尚未完成 Windows 实机验收。
 
 ## 进入动画与欢迎语
+
+Mac 本机构建现提供 CoreAudio 录音、钥匙串及加密历史、辅助功能目标检查与 Command+V 自动输入。执行 `bash build-macos.sh` 生成可运行 `.app` 和 ZIP；权限、使用方法与验证边界见 [Mac 构建说明](docs/macos-build.md)。
 
 正式主窗口采用已确认的 3.6 秒墨珠落纸、湿墨成字与界面展开动画。「外观」可自定义整句欢迎语，例如 `Welcome，outsider`，自动保存在本机；更换文字保留相同动作与镜头。支持跳过、减少动态和隐藏/最小化后经应用入口重播。
 
@@ -35,7 +37,7 @@
 
 按用户指定的本机 Type 最新版同步奶白、灰绿色色板和随包 Noto Sans SC Sans2.004 可变字体。主工作区为 `#f8f9f4`，面板为 `#fcfcf9`，侧栏为 `#efefe9`，主文字为 `#282c27`。三个窗口固定浅色主题，HUD 外部画布保持透明；当前录音、投递和卡片定位交互保留。
 
-字体离线加载，许可和版权纳入打包配置。执行 `npm run build` 后运行 `npm run verify:appearance`，检查生产字体、色板和源码指纹；构建自动生成 `appearance-baseline.json`，便于核对 Windows 包是否使用同一套视觉基准。准确色值、文字规格、截图及 Windows 复核范围见 [前端视觉基准](/Users/outsider/codex_projects/emergence-lab/projects/15-withtype/docs/frontend-appearance-baseline.md)。
+字体离线加载，许可和版权纳入打包配置。执行 `npm run build` 后运行 `npm run verify:appearance`，检查生产字体、色板和源码指纹；构建自动生成 `appearance-baseline.json`，便于核对 Windows 包是否使用同一套视觉基准。准确色值、文字规格、截图及 Windows 复核范围见 [前端视觉基准](docs/frontend-appearance-baseline.md)。
 
 ## 自动学习词汇
 
@@ -52,7 +54,7 @@
 
 ## 模型配置
 
-1. 「语音模型」填入 OpenAI 兼容 ASR 地址（到 `/v1`）、模型名称和 API Key。默认模型为 `Qwen/Qwen3-ASR-1.7B`，地址留空。
+1. 在「服务设置 → 语音服务」选择识别方式。OpenAI 兼容服务需要地址（到 `/v1`）、模型名称和 API Key，默认模型为 `Qwen/Qwen3-ASR-1.7B`，地址留空。macOS 可改选「Apple 系统语音识别」，选择语言并检查系统权限与本机识别能力，无需 API Key。Apple 模式强制设备端识别，不支持的语言或设备会报错，不会转用联网识别。后续润色、翻译、提问等文字处理仍使用配置的文字服务。
 2. 「文字模型」独立配置 `/v1/chat/completions` 服务、主模型、可选快速/备用模型及密钥。普通智能整理、翻译和意图判断优先使用快速模型；技能与问答使用主模型。快速模型留空则使用主模型。
 3. 「文字整理」选择原文、术语纠错、轻度整理、智能整理或技能。新安装默认智能整理：有效字符 ≤10 的短句直出并去掉末尾句号；长句使用文字服务。已有配置按迁移规则保留。
 
@@ -62,7 +64,7 @@ Windows 正式录音使用 Rust/CPAL 的 WASAPI 共享采集，连续重采样�
 
 「流式预览」默认开启，在概览显示成稿进展，完成后一次粘贴；兼容服务不支持流式时回退普通响应。「录音期间提前整理」默认关闭，开启后仅对普通智能整理提前处理稳定段，会增加文字请求；自动意图判断启用时不使用。开始时配置、段编号、未定尾段与原文始终保留，缓存失配或翻译口令会使其失效。整理段之间只使用最多 500 个 UTF-16 单元的录音前文作为衔接参考。
 
-历史耗时改为停止录音后的实际墙钟等待，并保留识别就绪、分类、文字阶段、首字、投递与请求数量等指标；不把录音期间的 ASR 时间再加进停止后的总等待。实现与验证范围见 [长文优化说明](/Users/outsider/codex_projects/emergence-lab/projects/15-withtype/docs/long-text-optimization.md)。
+历史耗时改为停止录音后的实际墙钟等待，并保留识别就绪、分类、文字阶段、首字、投递与请求数量等指标；不把录音期间的 ASR 时间再加进停止后的总等待。实现与验证范围见 [长文优化说明](docs/long-text-optimization.md)。
 
 普通口述开头或末尾可以说「用英文 / 日文 / 韩文 / 中文 / 法文 / 德文 / 西班牙文」翻译本次正文。普通口述的文字处理失败时自动输入识别原文并提示原因；提问与语音命令失败时不会把指令句输入到目标窗口。提问卡片支持流式回答与多轮追问；不支持流式的兼容服务回退普通响应。
 
@@ -115,11 +117,3 @@ cargo check --manifest-path src-tauri/Cargo.toml --offline
 ## 来源与许可
 
 词汇提取和近音过滤移植自 Typefree 固定版本 `9d16762c52906f054285b630935017a431e9e627`，保留 GPL-3.0 许可与来源说明；基础桌面实现和墨珠动效来自用户提供的本机 `vibevoice-windows`。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[research.md](research.md)。WithType 是独立项目；未使用原版图标或官网素材，保留第三方来源与许可说明。
-
-### 自定义整理模板
-
-在「整理模板」中新建，填写名称和整理要求即可；适用场景与参考样例选填。每个模板可选择省略空栏目或标为待确认，并添加最多 3 组会参与生成的输入输出样例。试用结果可以修改后加入草稿，保存模板后生效；修改配置或试用文字后需重新试用。
-
-旧模板迁移保留原来的缺项行为；新建模板默认省略空栏目。试用与正式模板任务使用同一套请求规则。浏览器预览只模拟交互，真实模型调用在桌面端或模型验证脚本中完成。
-
-验证：`npm run test:skills`；完整结果、模型测试命令与人工验收步骤见 [Skill v2 测试报告](docs/verification/skill-v2-2026-10-20/report.md)。

@@ -12,6 +12,7 @@ export function VoiceMotion({ state, level, width = 60, height = 20, feedback = 
     if (!context) return undefined;
     const engine = createEngine();
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const dark = window.matchMedia("(prefers-color-scheme: dark)");
     let frame, previous;
     const draw = (now) => {
       const dpr = window.devicePixelRatio || 1;
@@ -22,7 +23,8 @@ export function VoiceMotion({ state, level, width = 60, height = 20, feedback = 
       context.clearRect(0, 0, 60, 20);
       advanceEngine(engine, input.current, previous === undefined ? 0 : (now - previous) / 1000, reduced.matches);
       previous = now;
-      const shapes = feedback ? hudBeads(engine) : ["error", "done"].includes(input.current.mode) ? [] : inkBeads(engine);
+      const theme = { dark: dark.matches };
+      const shapes = feedback ? hudBeads(engine, theme) : ["error", "done"].includes(input.current.mode) ? [] : inkBeads(engine, theme);
       for (const shape of shapes) {
         context.beginPath();
         context.ellipse(shape.cx, shape.cy, shape.rx, shape.ry, 0, 0, Math.PI * 2);

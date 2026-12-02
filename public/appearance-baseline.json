@@ -81,7 +81,7 @@
   ],
   "sourceSha256": {
     "src/styles.css": "b7fb33a882e66e96ce88971e41dda9bd384b418030e703884c59d26a86d1206a",
-    "src/ui/paper-theme.css": "e201929b1a10a672ad4d20a0aca8366b7aeeee254bfc78d39fe5695036b13bc0",
+    "src/ui/paper-theme.css": "5515e780d601f22420debf628c38d8470de3e5a865fe56701749680b199a5b5f",
     "src/main.jsx": "1fbff49d42a8a5672b33d00831107508c11e68e6c67919a7f6eb70ad44af6b15",
     "src/ui/AppEntrance.jsx": "20191687659d9d7a6a4c0e4ea6fd879ed4d759c6c6990a5d29e7118e433d42c6",
     "src/ui/inkWelcome.js": "760b0ecadbb49ca60317186aa09e17ecc8124e4a346a486c6adf9c1585eb908c",

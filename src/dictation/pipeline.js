@@ -150,8 +150,8 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
       learnedEntries: (settings.learnedEntries || []).map((entry) => ({ ...entry })),
       hotWords: collectAsrHotWords(settings.vocabulary, settings.learnedEntries),
       settings: {
-        asrProvider: settings.asrProvider === "apple" ? "apple" : "openai",
-        appleSpeechLocale: settings.appleSpeechLocale || "zh-CN",
+        asrProvider: settings.asrProvider === "local" ? "local" : settings.asrProvider === "apple" ? "apple" : "openai",
+        appleSpeechLocale: settings.asrProvider === "local" ? (settings.localAsrLanguage || "auto") : (settings.appleSpeechLocale || "zh-CN"),
         asrEndpoint: settings.asrEndpoint,
         asrModel: settings.asrModel,
         textEndpoint: settings.textEndpoint,

@@ -16,6 +16,7 @@ import {
   ClockCounterClockwise,
   Command,
   Copy,
+  DownloadSimple,
   GearSix,
   House,
   Key,
@@ -33,6 +34,7 @@ import {
   Sparkle,
   Stop,
   TextT,
+  Trash,
   WarningCircle,
   Waveform,
   X,
@@ -56,7 +58,16 @@ import { normalizeWelcomeText } from "./ui/welcome.js";
 import { createPipeline } from "./dictation/pipeline.js";
 import { useWavRecorder } from "./dictation/useWavRecorder.js";
 import { useNativeRecorder } from "./dictation/useNativeRecorder.js";
-import { APPLE_SPEECH_LANGUAGES, appleSpeechIssue, isAppleAsr, speechConfigured, speechModelLabel } from "./dictation/asrProvider.js";
+import {
+  activeAsrLocale,
+  APPLE_SPEECH_LANGUAGES,
+  appleSpeechIssue,
+  isAppleAsr,
+  isLocalAsr,
+  LOCAL_ASR_LANGUAGES,
+  speechConfigured,
+  speechModelLabel,
+} from "./dictation/asrProvider.js";
 import { createVoiceController } from "./dictation/controller.js";
 import { displayShortcut, shortcutFromKeydown, singleModifierFromCode } from "./shortcuts/capture.js";
 import { copyResult, cancelPendingInput, MANUAL_INSERT_DELAY_MS, MANUAL_INSERT_DELAY_SECONDS, normalizeDelivery, recentResult, needsResultCard } from "./dictation/delivery.js";
@@ -328,8 +339,28 @@ function Toggle({ label, checked, onChange, disabled = false }) {
   return <button type="button" className={`toggle ${checked ? "on" : ""}`} onClick={() => onChange(!checked)} role="switch" aria-label={label} aria-checked={checked} disabled={disabled}><i /></button>;
 }
 
-function SpeechSettings({ settings, setSettings, online, testing, testConnection, onNotice, onKeySaved, nativePlatform, appleStatus }) {
+function formatBytesMb(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function SpeechSettings({
+  settings,
+  setSettings,
+  online,
+  testing,
+  testConnection,
+  onNotice,
+  onKeySaved,
+  nativePlatform,
+  appleStatus,
+  localAsrStatus,
+  onDownloadLocalAsr,
+  onCancelLocalAsr,
+  onDeleteLocalAsr,
+}) {
   const apple = isAppleAsr(settings);
+  const local = isLocalAsr(settings);
   const appleSupported = nativePlatform === "macos";
   const [key, setKey] = useState("");
   const [saving, setSaving] = useState(false);
@@ -359,29 +390,118 @@ function SpeechSettings({ settings, setSettings, online, testing, testConnection
       setSaving(false);
     }
   };
+  const localInstalled = Boolean(localAsrStatus?.installed);
+  const localDownloading = Boolean(localAsrStatus?.downloading);
+  const localPercent = Math.round((localAsrStatus?.progress || 0) * 100);
+  const badgeReady = local ? localInstalled : online;
+  const badgeText = local
+    ? (localDownloading ? `下载中 ${localPercent}%` : localInstalled ? "本地模型已就绪" : "模型未下载")
+    : apple
+      ? (online ? "本机识别可用" : "本机识别待检查")
+      : (online ? "语音测试通过" : "语音待测试");
+
   return (
     <section className="model-section" id="speech-model" aria-labelledby="speech-model-heading">
-      <header className="model-section-heading"><div><h2 id="speech-model-heading">语音识别</h2></div><div className={`connection-badge ${online ? "success" : ""}`}><StatusDot online={online} />{apple ? online ? "本机识别可用" : "本机识别待检查" : online ? "语音测试通过" : "语音待测试"}</div></header>
+      <header className="model-section-heading"><div><h2 id="speech-model-heading">语音识别</h2></div><div className={`connection-badge ${badgeReady ? "success" : ""}`}><StatusDot online={badgeReady} />{badgeText}</div></header>
       <div className="panel form-panel">
-        <div className="panel-title"><div className="icon-tile"><Waveform size={22} weight="bold" /></div><div><h3>{apple ? "Apple 系统语音识别" : "OpenAI 兼容 WAV 接口"}</h3></div></div>
+        <div className="panel-title"><div className="icon-tile"><Waveform size={22} weight="bold" /></div><div><h3>{local ? "内置本地模型（SenseVoice-Small）" : apple ? "Apple 系统语音识别" : "OpenAI 兼容 WAV 接口"}</h3></div></div>
         <div className="form-grid">
-          <Field label="识别方式" hint={!appleSupported ? "Apple 系统语音识别仅支持 macOS 桌面应用。" : "可使用系统本机识别，或连接自己的语音服务。"}><select value={settings.asrProvider} onChange={(e) => setSettings((current) => ({ ...current, asrProvider: e.target.value }))}><option value="openai">OpenAI 兼容语音服务</option><option value="apple" disabled={!appleSupported}>Apple 系统语音识别{!appleSupported ? "（仅 macOS）" : ""}</option></select></Field>
-          {apple ? <Field label="识别语言" hint="语言与设备需支持本机识别；不会回退到在线识别。"><select value={settings.appleSpeechLocale} onChange={(e) => setSettings((current) => ({ ...current, appleSpeechLocale: e.target.value }))}>{!APPLE_SPEECH_LANGUAGES.some(([locale]) => locale === settings.appleSpeechLocale) && <option value={settings.appleSpeechLocale}>{settings.appleSpeechLocale}</option>}{APPLE_SPEECH_LANGUAGES.map(([locale, name]) => <option key={locale} value={locale}>{name}</option>)}</select></Field> : <>
-          <Field label="服务地址" hint="通常填写到 /v1，具体以服务说明为准。"><input value={settings.asrEndpoint} onChange={(e) => setSettings((current) => ({ ...current, asrEndpoint: e.target.value }))} /></Field>
-          <Field label="模型名称"><input value={settings.asrModel} onChange={(e) => setSettings((current) => ({ ...current, asrModel: e.target.value }))} /></Field>
+          <Field label="识别方式" hint={local ? "内置 SenseVoice-Small (INT8) 离线推理，支持中英混说，macOS / Windows 通用。" : !appleSupported ? "可使用内置本地模型，或连接自己的 OpenAI 兼容语音服务。" : "推荐内置本地模型（中英混说更稳），也可用 Apple 系统识别或云端服务。"}>
+            <select value={settings.asrProvider} onChange={(e) => setSettings((current) => ({ ...current, asrProvider: e.target.value }))}>
+              <option value="local">内置本地模型（SenseVoice，离线中英混说）</option>
+              <option value="apple" disabled={!appleSupported}>Apple 系统语音识别{!appleSupported ? "（仅 macOS）" : ""}</option>
+              <option value="openai">OpenAI 兼容语音服务</option>
+            </select>
+          </Field>
+          {local ? (
+            <Field label="识别语言" hint="默认自动识别，日常中英混说无需手动切换。">
+              <select value={settings.localAsrLanguage || "auto"} onChange={(e) => setSettings((current) => ({ ...current, localAsrLanguage: e.target.value }))}>
+                {LOCAL_ASR_LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+              </select>
+            </Field>
+          ) : apple ? (
+            <Field label="识别语言" hint="语言与设备需支持本机识别；不会回退到在线识别。"><select value={settings.appleSpeechLocale} onChange={(e) => setSettings((current) => ({ ...current, appleSpeechLocale: e.target.value }))}>{!APPLE_SPEECH_LANGUAGES.some(([locale]) => locale === settings.appleSpeechLocale) && <option value={settings.appleSpeechLocale}>{settings.appleSpeechLocale}</option>}{APPLE_SPEECH_LANGUAGES.map(([locale, name]) => <option key={locale} value={locale}>{name}</option>)}</select></Field>
+          ) : <>
+            <Field label="服务地址" hint="通常填写到 /v1，具体以服务说明为准。"><input value={settings.asrEndpoint} onChange={(e) => setSettings((current) => ({ ...current, asrEndpoint: e.target.value }))} /></Field>
+            <Field label="模型名称"><input value={settings.asrModel} onChange={(e) => setSettings((current) => ({ ...current, asrModel: e.target.value }))} /></Field>
           </>}
           <Field label="麦克风" hint="默认设备跟随系统设置。设备断开时保留已录内容。"><select value={settings.audioDeviceId || ""} disabled={!isTauri()} onChange={(e) => setSettings((current) => ({ ...current, audioDeviceId: e.target.value }))}><option value="">系统默认麦克风</option>{devices.map((device) => <option key={device.id} value={device.id}>{device.name}{device.isDefault ? "（当前默认）" : ""}</option>)}</select></Field>
-          {!apple && <Field label="API 密钥" hint="已有密钥时留空即可；替换密钥后点击保存。"><div className="input-with-icon"><Key size={18} /><input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="已有密钥可留空" /></div></Field>}
+          {!apple && !local && <Field label="API 密钥" hint="已有密钥时留空即可；替换密钥后点击保存。"><div className="input-with-icon"><Key size={18} /><input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="已有密钥可留空" /></div></Field>}
         </div>
-        <div className="form-actions"><button className="button secondary" onClick={testConnection} disabled={testing || saving || (apple ? !appleSupported : !settings.asrEndpoint.trim() || !settings.asrModel.trim())}>{testing ? <ArrowClockwise className="spin" size={18} /> : <PaperPlaneTilt size={18} />}{testing ? apple ? "正在检查…" : "正在测试…" : apple ? "检查权限与本机识别能力" : "测试语音服务"}</button>{!apple && <button className="button primary" onClick={saveKey} disabled={saving || testing || !key.trim() || !isTauri()}><LockKey size={18} weight="fill" />{saving ? "正在保存…" : "保存语音密钥"}</button>}</div>
-        <p className="test-result" role={apple ? "status" : undefined}>{apple ? appleStatus ? appleSpeechIssue(appleStatus) || "语音识别已获授权，当前语言支持本机识别。可开始一次语音输入验证效果。" : "首次使用需允许语音识别和麦克风权限；检查不会录音。" : "测试会发送 1 秒测试音频，确认服务能接收并返回识别结果。"}</p>
+
+        {local && (
+          <div className="local-model-card">
+            <div className="local-model-head">
+              <div>
+                <strong>SenseVoice-Small (INT8 ONNX)</strong>
+                <p>
+                  {localDownloading
+                    ? `正在下载模型文件… ${formatBytesMb(localAsrStatus?.downloadedBytes)} / ${formatBytesMb(localAsrStatus?.totalBytes)}（${localPercent}%）`
+                    : localInstalled
+                      ? `已安装（${formatBytesMb(localAsrStatus?.sizeBytes)}）· 毫秒级离线推理 · 空闲 10 分钟自动释放内存`
+                      : "首次使用需下载约 228 MB 模型文件（自动优先国内镜像源，下载后完全离线可用）。"}
+                </p>
+              </div>
+              <div className="local-model-actions">
+                {localDownloading ? (
+                  <button type="button" className="button secondary" onClick={onCancelLocalAsr}>取消下载</button>
+                ) : !localInstalled ? (
+                  <button type="button" className="button primary" onClick={onDownloadLocalAsr} disabled={!isTauri()}><DownloadSimple size={17} />下载本地模型</button>
+                ) : (
+                  <>
+                    <button type="button" className="button secondary" onClick={testConnection} disabled={testing || !isTauri()}>
+                      {testing ? <ArrowClockwise className="spin" size={17} /> : <PaperPlaneTilt size={17} />}
+                      {testing ? "正在验证…" : "验证本地推理"}
+                    </button>
+                    <button type="button" className="button secondary" onClick={onDeleteLocalAsr} disabled={testing || !isTauri()} title="删除已下载的本地模型文件">
+                      <Trash size={16} />删除模型
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            {localDownloading && (
+              <div className="local-model-progress" role="progressbar" aria-valuenow={localPercent} aria-valuemin={0} aria-valuemax={100}>
+                <div className="local-model-bar" style={{ width: `${Math.max(2, localPercent)}%` }} />
+              </div>
+            )}
+            {localAsrStatus?.error && !localDownloading && (
+              <p className="test-result warn">{localAsrStatus.error}</p>
+            )}
+          </div>
+        )}
+
+        {!local && (
+          <>
+            <div className="form-actions"><button className="button secondary" onClick={testConnection} disabled={testing || saving || (apple ? !appleSupported : !settings.asrEndpoint.trim() || !settings.asrModel.trim())}>{testing ? <ArrowClockwise className="spin" size={18} /> : <PaperPlaneTilt size={18} />}{testing ? apple ? "正在检查…" : "正在测试…" : apple ? "检查权限与本机识别能力" : "测试语音服务"}</button>{!apple && <button className="button primary" onClick={saveKey} disabled={saving || testing || !key.trim() || !isTauri()}><LockKey size={18} weight="fill" />{saving ? "正在保存…" : "保存语音密钥"}</button>}</div>
+            <p className="test-result" role={apple ? "status" : undefined}>{apple ? appleStatus ? appleSpeechIssue(appleStatus) || "语音识别已获授权，当前语言支持本机识别。可开始一次语音输入验证效果。" : "首次使用需允许语音识别和麦克风权限；检查不会录音。" : "测试会发送 1 秒测试音频，确认服务能接收并返回识别结果。"}</p>
+          </>
+        )}
       </div>
-      <div className="note-card"><ShieldCheck size={22} weight="fill" /><div><strong>音频去向</strong><p>{apple ? "音频在本机识别；后续文字处理仍按文字服务设置，自动整理、提问、翻译和模板可能发送识别后的文字。" : "录音会发送到你填写的语音服务。请使用 HTTPS 或可信的内网连接。"}</p></div></div>
+      <div className="note-card"><ShieldCheck size={22} weight="fill" /><div><strong>音频去向</strong><p>{local ? "音频完全在本机 SenseVoice 模型离线识别，不上传任何语音数据；文字整理仍按下方文字服务配置决定。" : apple ? "音频在本机识别；后续文字处理仍按文字服务设置，自动整理、提问、翻译和模板可能发送识别后的文字。" : "录音会发送到你填写的语音服务。请使用 HTTPS 或可信的内网连接。"}</p></div></div>
     </section>
   );
 }
 
-function ModelSettings({ settings, setSettings, online, testing, testConnection, onNotice, onSpeechKeySaved, returnToTemplates, onReturnToTemplates, nativePlatform, appleStatus, withPinConnected, setWithPinConnected }) {
+function ModelSettings({
+  settings,
+  setSettings,
+  online,
+  testing,
+  testConnection,
+  onNotice,
+  onSpeechKeySaved,
+  returnToTemplates,
+  onReturnToTemplates,
+  nativePlatform,
+  appleStatus,
+  localAsrStatus,
+  onDownloadLocalAsr,
+  onCancelLocalAsr,
+  onDeleteLocalAsr,
+  withPinConnected,
+  setWithPinConnected,
+}) {
   const textSetupRef = useRef(null);
   useEffect(() => {
     if (!returnToTemplates) return undefined;
@@ -395,7 +515,21 @@ function ModelSettings({ settings, setSettings, online, testing, testConnection,
     <header className="page-heading"><div><h1>语音与模型</h1><p>配置语音识别方式、文字整理模型与系统权限；密钥只保存在本机系统凭据库。</p></div></header>
     {!isTauri() && <p className="model-preview-note">当前为浏览器预览。连接测试和密钥保存请在桌面应用中完成。</p>}
     {nativePlatform === "macos" && <MacPermissions invoke={desktopInvoke} locale={settings.appleSpeechLocale} apple={isAppleAsr(settings)} />}
-    <SpeechSettings settings={settings} setSettings={setSettings} online={online} testing={testing} testConnection={testConnection} onNotice={onNotice} onKeySaved={onSpeechKeySaved} nativePlatform={nativePlatform} appleStatus={appleStatus} />
+    <SpeechSettings
+      settings={settings}
+      setSettings={setSettings}
+      online={online}
+      testing={testing}
+      testConnection={testConnection}
+      onNotice={onNotice}
+      onKeySaved={onSpeechKeySaved}
+      nativePlatform={nativePlatform}
+      appleStatus={appleStatus}
+      localAsrStatus={localAsrStatus}
+      onDownloadLocalAsr={onDownloadLocalAsr}
+      onCancelLocalAsr={onCancelLocalAsr}
+      onDeleteLocalAsr={onDeleteLocalAsr}
+    />
     <div className="text-service-setup" ref={textSetupRef}>
       {returnToTemplates && <div className="model-return-context"><button className="button secondary" type="button" onClick={onReturnToTemplates}><ArrowLeft size={17} />返回整理模板</button><span>当前模板和未保存内容已保留。</span></div>}
       <TextSettings settings={settings} setSettings={setSettings} invoke={desktopInvoke} onNotice={onNotice} previewMode={!isTauri()} />
@@ -979,7 +1113,16 @@ function Overview({ onCopy, settings, setSettings, history, vocabularyEntries = 
     copyTimerRef.current = setTimeout(() => setCopiedLast(false), 1600);
   };
 
-  const readyLabel = !speechReady ? "待设置语音识别" : online ? "准备就绪" : apple ? "本机识别能力待检查" : "语音服务尚未测试";
+  const local = isLocalAsr(settings);
+  const readyLabel = !speechReady
+    ? "待设置语音识别"
+    : local
+      ? (online ? "SenseVoice 本地就绪" : "本地模型待下载")
+      : online
+        ? "准备就绪"
+        : apple
+          ? "本机识别能力待检查"
+          : "语音服务尚未测试";
   const lastIntent = lastResult ? (INTENT_META[lastResult.intent] || INTENT_META.dictation) : null;
   const lastIsRich = Boolean(lastResult?.text && (lastResult.intent === "ask" || lastResult.intent === "skill") && /[\n#*`>-]/.test(lastResult.text));
   const quickModes = ["original", "clean", "smart", "skill"];
@@ -1200,6 +1343,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     return () => { disposed = true; listener.then((off) => off()).catch(() => {}); };
   }, [windowLabel]);
   const [appleStatus, setAppleStatus] = useState(null);
+  const [localAsrStatus, setLocalAsrStatus] = useState(null);
   const [learningCapability, setLearningCapability] = useState({ available: false, permissionGranted: false, reason: isTauri() ? "正在读取系统能力" : "浏览器预览无法观察外部输入框" });
   const [state, setState] = useState(overlayPreview || "idle");
   const [intent, setIntent] = useState("");
@@ -1398,6 +1542,11 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         if (settingsRef.current.asrProvider === currentSettings.asrProvider && settingsRef.current.appleSpeechLocale === currentSettings.appleSpeechLocale) setAppleStatus(status);
         const issue = appleSpeechIssue(status);
         if (issue) throw new Error(issue);
+      } else if (isLocalAsr(currentSettings)) {
+        const status = await desktopInvoke("local_asr_status", {});
+        if (generation !== startGenerationRef.current) return;
+        setLocalAsrStatus(status);
+        if (!status?.installed) throw new Error("本地 SenseVoice 模型尚未下载，请先在「设置 → 语音与模型」中下载");
       }
       // 本次任务的模板与设置在录音开始前固定；不会改变后续口述的默认路径。
       const snapshot = pipeline.begin({
@@ -1421,7 +1570,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       if (!await pipeline.prepare(snapshot) || generation !== startGenerationRef.current) return;
       // UIA 提供方可能较慢，目标检查不阻塞麦克风开始采集。
       const recordingReady = recorder.start(snapshot.requestId, currentSettings.audioDeviceId, currentSettings.asrEndpoint, currentSettings.asrModel,
-        snapshot.intent === "dictation" && snapshot.processingMode === "smart" && currentSettings.textIncremental, snapshot.intent, currentSettings.asrProvider, currentSettings.appleSpeechLocale, snapshot.hotWords);
+        snapshot.intent === "dictation" && snapshot.processingMode === "smart" && currentSettings.textIncremental, snapshot.intent, currentSettings.asrProvider, activeAsrLocale(currentSettings), snapshot.hotWords);
       await Promise.all([targetReady, recordingReady]);
       if (generation !== startGenerationRef.current) return;
       startingRef.current = false;
@@ -2211,9 +2360,67 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
   }, [recorder.level, state, windowLabel]);
 
   useEffect(() => {
-    setOnline(false);
+    setOnline(isLocalAsr(settings) && Boolean(localAsrStatus?.installed));
     setAppleStatus(null);
-  }, [settings.asrProvider, settings.appleSpeechLocale, settings.asrEndpoint, settings.asrModel]);
+  }, [settings.asrProvider, settings.appleSpeechLocale, settings.localAsrLanguage, settings.asrEndpoint, settings.asrModel]);
+
+  useEffect(() => {
+    if (!isTauri() || windowLabel !== "main") return undefined;
+    let disposed = false;
+    let unlistenProgress = null;
+    desktopInvoke("local_asr_status", {})
+      .then((status) => {
+        if (disposed) return;
+        setLocalAsrStatus(status);
+        if (isLocalAsr(settingsRef.current)) setOnline(Boolean(status?.installed));
+      })
+      .catch(() => {});
+    listen("local-asr-progress", ({ payload }) => {
+      if (disposed || !payload) return;
+      setLocalAsrStatus(payload);
+      if (isLocalAsr(settingsRef.current) && payload.installed) setOnline(true);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenProgress = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlistenProgress?.();
+    };
+  }, [windowLabel]);
+
+  const downloadLocalAsr = async () => {
+    if (!isTauri()) return;
+    setNotice(null);
+    try {
+      const status = await desktopInvoke("download_local_asr_model", {});
+      setLocalAsrStatus(status);
+      if (isLocalAsr(settingsRef.current) && status?.installed) setOnline(true);
+      notify("SenseVoice 本地模型下载完成，可立即离线使用", true);
+    } catch (error) {
+      const text = describeError(error);
+      if (!text.includes("已取消")) notify(text, false);
+      desktopInvoke("local_asr_status", {}).then(setLocalAsrStatus).catch(() => {});
+    }
+  };
+
+  const cancelLocalAsr = async () => {
+    if (!isTauri()) return;
+    await desktopInvoke("cancel_local_asr_download", {}).catch(() => {});
+    notify("已取消本地模型下载", true);
+  };
+
+  const deleteLocalAsr = async () => {
+    if (!isTauri()) return;
+    try {
+      const status = await desktopInvoke("delete_local_asr_model", {});
+      setLocalAsrStatus(status);
+      if (isLocalAsr(settingsRef.current)) setOnline(false);
+      notify("已删除本地 SenseVoice 模型文件", true);
+    } catch (error) {
+      notify(describeError(error), false);
+    }
+  };
 
   useEffect(() => {
     if (!isAppleAsr(settings) || nativePlatform !== "macos" || windowLabel !== "main") return undefined;
@@ -2230,9 +2437,12 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
       notify("浏览器预览没有发起连接请求。请在桌面应用中测试语音服务。", false);
       return;
     }
-    const { asrProvider: provider, appleSpeechLocale: locale, asrEndpoint: endpoint, asrModel: model } = settingsRef.current;
+    const current = settingsRef.current;
+    const { asrProvider: provider, asrEndpoint: endpoint, asrModel: model } = current;
+    const locale = activeAsrLocale(current);
     const apple = provider === "apple";
-    const stillCurrent = () => provider === settingsRef.current.asrProvider && locale === settingsRef.current.appleSpeechLocale && endpoint === settingsRef.current.asrEndpoint && model === settingsRef.current.asrModel;
+    const local = provider === "local";
+    const stillCurrent = () => provider === settingsRef.current.asrProvider && locale === activeAsrLocale(settingsRef.current) && endpoint === settingsRef.current.asrEndpoint && model === settingsRef.current.asrModel;
     setTesting(true);
     setNotice(null);
     try {
@@ -2243,7 +2453,10 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         const issue = appleSpeechIssue(status);
         if (issue) throw new Error(issue);
       } else await desktopInvoke("test_connection", { endpoint, model, provider, locale });
-      if (stillCurrent()) { setOnline(true); notify(apple ? "Apple 语音权限与本机识别能力检查通过" : "语音服务测试通过", true); }
+      if (stillCurrent()) {
+        setOnline(true);
+        notify(local ? "SenseVoice 本地推理验证通过，可离线使用" : apple ? "Apple 语音权限与本机识别能力检查通过" : "语音服务测试通过", true);
+      }
     } catch (error) {
       if (stillCurrent()) { setOnline(false); notify(describeError(error), false); }
     } finally {
@@ -2517,7 +2730,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
             </button>
             <Suspense fallback={<PageLoading />}>
               <div key={settingsTab} className="page-stage">
-                {settingsTab === "model" && <ModelSettings settings={settings} setSettings={setSettings} online={online} testing={testing} testConnection={testConnection} onNotice={notify} onSpeechKeySaved={() => setOnline(false)} returnToTemplates={returnToTemplates} onReturnToTemplates={() => { setReturnToTemplates(false); setSettingsTab(null); setPage("skills"); }} nativePlatform={nativePlatform} appleStatus={appleStatus} withPinConnected={withPinConnected} setWithPinConnected={setWithPinConnected} />}
+                {settingsTab === "model" && <ModelSettings settings={settings} setSettings={setSettings} online={online} testing={testing} testConnection={testConnection} onNotice={notify} onSpeechKeySaved={() => setOnline(false)} returnToTemplates={returnToTemplates} onReturnToTemplates={() => { setReturnToTemplates(false); setSettingsTab(null); setPage("skills"); }} nativePlatform={nativePlatform} appleStatus={appleStatus} localAsrStatus={localAsrStatus} onDownloadLocalAsr={downloadLocalAsr} onCancelLocalAsr={cancelLocalAsr} onDeleteLocalAsr={deleteLocalAsr} withPinConnected={withPinConnected} setWithPinConnected={setWithPinConnected} />}
                 {settingsTab === "writing" && <WritingSettings settings={settings} setSettings={setSettings} customSkills={customSkills} onSelectSkill={onSelectSkill} textReady={textReady} />}
                 {settingsTab === "shortcut" && <ShortcutSettings settings={settings} setSettings={setSettings} customSkills={customSkills} onNotice={notify} busy={busy} nativePlatform={nativePlatform} learningCapability={learningCapability} />}
                 {settingsTab === "appearance" && <AppearanceSettings settings={settings} setSettings={setSettings} ready={hydrated} onReplayEntrance={onReplayEntrance} />}

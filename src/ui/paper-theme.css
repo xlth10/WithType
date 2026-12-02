@@ -83,9 +83,9 @@
 .hero-copy h2 { margin: 10px 0 8px; font-size: 27px; font-weight: 650; letter-spacing: -.03em; }
 .hero-copy > p { margin-bottom: 18px; max-width: 490px; }
 .hero-actions { gap: 9px; }
-.keycap-dark, .keycap-light { margin-left: 2px; padding: 2px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.25; }
-.keycap-dark { background: rgba(255,255,255,.18); color: #f8f7ef; }
-.keycap-light { background: var(--paper-wash); color: var(--muted); }
+.keycap-dark, .keycap-light, .hero-actions kbd.keycap-dark, .hero-actions kbd.keycap-light { margin-left: 2px; padding: 2px 7px; border-radius: 6px; font-family: var(--font-ui); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.keycap-dark, .hero-actions kbd.keycap-dark { background: rgba(255,255,255,.18); color: #f8f7ef; }
+.keycap-light, .hero-actions kbd.keycap-light { background: var(--paper-wash); color: var(--muted); }
 .quick-mode-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 18px; padding-top: 15px; border-top: 1px solid var(--line); }
 .quick-mode-label { font-size: 12px; color: var(--faint); margin-right: 4px; }
 .quick-mode-pill { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
@@ -372,6 +372,53 @@ button:focus-visible, a:focus-visible, summary:focus-visible,
   .ink-entry-world[data-finished="true"] > .ink-entry-paper { visibility: hidden; }
   button:focus-visible, a:focus-visible, summary:focus-visible { outline-color: Highlight; }
 }
+.local-model-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper-wash);
+  display: grid;
+  gap: 10px;
+}
+.local-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.local-model-head strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.local-model-head p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.local-model-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.local-model-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.local-model-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 160ms var(--ease-out);
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
@@ -400,7 +447,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible,
   .ink-entry-world[data-finished="true"] > .ink-entry-paper { visibility: hidden; }
   .button.primary, .button.dark, .answer-card footer button.answer-primary, .mode-card .check-mark, .filter-pill.on { background: var(--ink); color: #252b22; border-color: var(--ink); }
   .button.primary:hover, .button.dark:hover, .answer-card footer button.answer-primary:hover { background: #e6e3d5; }
-  .keycap-dark { background: rgba(37, 43, 34, .16); color: #252b22; }
+  .keycap-dark, .hero-actions kbd.keycap-dark { background: rgba(37, 43, 34, .16); color: #252b22; }
   .mode-card.selected .check-mark, .md-check.done { background: var(--accent); color: #252b22; }
   .background-banner { background: #453c25; border-color: rgba(241,216,146,.35); color: #f1d892; }
   .settings-close-btn { background: var(--surface); border-color: var(--line); }

@@ -1,5 +1,6 @@
 mod apple_speech;
 mod audio;
+mod local_asr;
 mod background;
 #[cfg(feature = "benchmark")]
 pub mod benchmark;
@@ -408,6 +409,7 @@ pub(crate) struct AsrConfig {
 enum AsrProvider {
     OpenAi,
     Apple,
+    Local,
 }
 
 impl AsrConfig {
@@ -419,6 +421,7 @@ impl AsrConfig {
     ) -> Result<Self, String> {
         let provider = match provider.as_deref().unwrap_or("openai") {
             "" | "openai" => AsrProvider::OpenAi,
+            "local" => AsrProvider::Local,
             "apple" if cfg!(target_os = "macos") => AsrProvider::Apple,
             "apple" => return Err("Apple 系统语音识别仅支持 macOS 客户端".into()),
             _ => return Err("未知的语音识别服务，请重新选择".into()),
@@ -465,9 +468,15 @@ impl AsrConfig {
         self.provider == AsrProvider::Apple
     }
 
+    pub(crate) fn is_local(&self) -> bool {
+        self.provider == AsrProvider::Local
+    }
+
     pub(crate) async fn prepare(&self) -> Result<(), String> {
         if self.is_apple() {
             require_apple_speech_ready(&apple_speech::status(self.locale.clone(), true).await?)?;
+        } else if self.is_local() {
+            local_asr::prepare(&self.locale).await?;
         }
         Ok(())
     }
@@ -797,6 +806,9 @@ async fn test_connection(
     if config.is_apple() {
         return config.prepare().await;
     }
+    if config.is_local() {
+        return local_asr::verify_ready(&config.locale).await;
+    }
     let AsrConfig {
         endpoint, model, ..
     } = config;
@@ -879,6 +891,7 @@ pub(crate) async fn transcribe_with_config(
         AsrProvider::Apple => {
             apple_speech::transcribe(audio, config.locale, &config.hot_words, cancelled).await
         }
+        AsrProvider::Local => local_asr::transcribe(audio, config.locale, cancelled).await,
         AsrProvider::OpenAi => {
             transcribe_bytes_with_cancel(
                 audio,
@@ -1908,6 +1921,9 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            if let Ok(data_dir) = handle.path().app_data_dir() {
+                local_asr::init_models_root(data_dir.join("models"));
+            }
             background::start(&handle);
             Ok(())
         })
@@ -1953,6 +1969,10 @@ pub fn run() {
             save_api_key,
             native_platform,
             apple_speech_status,
+            local_asr::local_asr_status,
+            local_asr::download_local_asr_model,
+            local_asr::cancel_local_asr_download,
+            local_asr::delete_local_asr_model,
             test_connection,
             transcribe_audio,
             save_settings,

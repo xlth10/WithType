@@ -1,6 +1,15 @@
 // Provider-specific readiness lives here so the UI and recording gate agree.
-export const ASR_PROVIDERS = ["openai", "apple"];
+export const ASR_PROVIDERS = ["local", "openai", "apple"];
 export const DEFAULT_APPLE_SPEECH_LOCALE = "zh-CN";
+export const DEFAULT_LOCAL_ASR_LANGUAGE = "auto";
+export const LOCAL_ASR_LANGUAGES = [
+  ["auto", "自动识别（中 / 英 / 粤 / 日 / 韩混说）"],
+  ["zh", "中文优先"],
+  ["en", "英语优先"],
+  ["yue", "粤语优先"],
+  ["ja", "日语优先"],
+  ["ko", "韩语优先"],
+];
 
 /** Defaults apply only when the user has not explicitly selected a provider. */
 export function defaultAsrProvider(nativePlatform) {
@@ -30,17 +39,35 @@ export function normalizeAppleSpeechLocale(value) {
   catch { return DEFAULT_APPLE_SPEECH_LOCALE; }
 }
 
+export function normalizeLocalAsrLanguage(value) {
+  if (typeof value !== "string") return DEFAULT_LOCAL_ASR_LANGUAGE;
+  const trimmed = value.trim().toLowerCase();
+  return LOCAL_ASR_LANGUAGES.some(([code]) => code === trimmed) ? trimmed : DEFAULT_LOCAL_ASR_LANGUAGE;
+}
+
 export function isAppleAsr(settings) {
   return settings?.asrProvider === "apple";
 }
 
+export function isLocalAsr(settings) {
+  return settings?.asrProvider === "local";
+}
+
+export function activeAsrLocale(settings) {
+  return isLocalAsr(settings)
+    ? normalizeLocalAsrLanguage(settings?.localAsrLanguage)
+    : (settings?.appleSpeechLocale || DEFAULT_APPLE_SPEECH_LOCALE);
+}
+
 /** Configured means recording can be attempted; permission/capability is checked separately. */
 export function speechConfigured(settings, nativePlatform) {
+  if (isLocalAsr(settings)) return true;
   if (isAppleAsr(settings)) return nativePlatform === "macos";
   return Boolean(settings?.asrEndpoint?.trim() && settings?.asrModel?.trim());
 }
 
 export function speechModelLabel(settings) {
+  if (isLocalAsr(settings)) return "SenseVoice 本地模型";
   return isAppleAsr(settings) ? "Apple 系统语音识别" : settings?.asrModel || "尚未设置模型";
 }
 

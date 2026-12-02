@@ -1,6 +1,12 @@
 import { BRAND } from "../ui/brand.js";
 import { normalizeWelcomeText } from "../ui/welcome.js";
-import { DEFAULT_APPLE_SPEECH_LOCALE, normalizeAppleSpeechLocale, resolveAsrProvider } from "../dictation/asrProvider.js";
+import {
+  DEFAULT_APPLE_SPEECH_LOCALE,
+  DEFAULT_LOCAL_ASR_LANGUAGE,
+  normalizeAppleSpeechLocale,
+  normalizeLocalAsrLanguage,
+  resolveAsrProvider,
+} from "../dictation/asrProvider.js";
 
 // 配置的默认值、归一化与旧版本迁移。
 // 只做纯函数变换，不读写任何存储；谁持久化由调用方决定。
@@ -58,6 +64,7 @@ export const DEFAULT_SETTINGS = {
   welcomeText: BRAND.welcome,
   asrProvider: "openai",
   appleSpeechLocale: DEFAULT_APPLE_SPEECH_LOCALE,
+  localAsrLanguage: DEFAULT_LOCAL_ASR_LANGUAGE,
   asrEndpoint: "",
   asrModel: "Qwen/Qwen3-ASR-1.7B",
   audioDeviceId: "",
@@ -196,6 +203,7 @@ export function normalizeSettings(raw, nativePlatform = "") {
       welcomeText: normalizeWelcomeText(source.welcomeText),
       asrProvider,
       appleSpeechLocale: normalizeAppleSpeechLocale(source.appleSpeechLocale),
+      localAsrLanguage: normalizeLocalAsrLanguage(source.localAsrLanguage),
       asrEndpoint: asString(source.asrEndpoint, DEFAULT_SETTINGS.asrEndpoint).trim(),
       asrModel: asString(source.asrModel, DEFAULT_SETTINGS.asrModel).trim(),
       audioDeviceId: asString(source.audioDeviceId, DEFAULT_SETTINGS.audioDeviceId),

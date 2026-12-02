@@ -58,7 +58,7 @@ import { useWavRecorder } from "./dictation/useWavRecorder.js";
 import { useNativeRecorder } from "./dictation/useNativeRecorder.js";
 import { APPLE_SPEECH_LANGUAGES, appleSpeechIssue, isAppleAsr, speechConfigured, speechModelLabel } from "./dictation/asrProvider.js";
 import { createVoiceController } from "./dictation/controller.js";
-import { displayShortcut, shortcutFromKeydown } from "./shortcuts/capture.js";
+import { displayShortcut, shortcutFromKeydown, singleModifierFromCode } from "./shortcuts/capture.js";
 import { copyResult, cancelPendingInput, MANUAL_INSERT_DELAY_MS, MANUAL_INSERT_DELAY_SECONDS, normalizeDelivery, recentResult, needsResultCard } from "./dictation/delivery.js";
 import { BUILTIN_SKILLS, buildAnswerFollowup, findBuiltinSkill } from "./text/builtinSkills.js";
 import { createSkillStore } from "./text/skillStore.js";
@@ -222,7 +222,7 @@ function Overlay({ state, level, intent, phase, countdown, onStop, onCancel }) {
         <VoiceMotion state={state} level={level} width={76} height={26} feedback />
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{label}</span>
         {phase === "background-unavailable" && <span className="hud-badge">输入未就绪</span>}
-        {state === "pending" ? <span className="hud-badge">切回后输入</span> : countdown !== null ? <span className="hud-badge">{phase === "choose-target" ? `${countdown}秒后输入` : `还剩${countdown}秒`}</span> : intent && intent !== "dictation" && state !== "idle" && <span className="hud-badge">{INTENT_META[intent]?.label || "口述"}</span>}
+        {state === "pending" ? <span className="hud-badge">切回后输入</span> : countdown !== null ? <span className="hud-badge">{phase === "choose-target" ? `${countdown}秒后输入` : `还剩${countdown}秒`}</span> : state === "processing" ? <span className="hud-badge">{phase === "text" ? "整理中" : "识别中"}</span> : intent && intent !== "dictation" && state !== "idle" && <span className="hud-badge">{INTENT_META[intent]?.label || "口述"}</span>}
         <div className="hud-controls">
           {state === "recording" && <button onClick={onStop} aria-label="结束录音"><Stop size={15} weight="fill" /></button>}
           <button onClick={onCancel} aria-label={state === "pending" ? "取消自动填入" : "取消或关闭"}><X size={16} /></button>
@@ -417,7 +417,33 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
   const [captureBusy, setCaptureBusy] = useState(false);
   const [captureMessage, setCaptureMessage] = useState("");
   const captureBusyRef = useRef(false);
+  const pendingSingleModRef = useRef(null);
   const fields = SHORTCUT_FIELDS;
+
+  const commitShortcut = async (kind, value) => {
+    if (!kind || captureBusyRef.current) return false;
+    if (shortcutConflict(settings, kind, value)) {
+      setCaptureMessage("这个快捷键已经被其他入口使用，请换一个。");
+      return false;
+    }
+    captureBusyRef.current = true;
+    setCaptureBusy(true);
+    setCaptureMessage("正在设置快捷键…");
+    try {
+      await desktopInvoke("set_shortcut", { key: kind, value }, true);
+      setSettings((before) => ({ ...before, [fields[kind]]: value }));
+      setCaptureKind(null);
+      setCaptureMessage("");
+      onNotice({ text: isTauri() ? "快捷键已更新" : "预览已更新，桌面应用中的全局快捷键需另行验证", ok: true });
+      return true;
+    } catch (error) {
+      setCaptureMessage(`未能设置：${describeError(error)}。请换一个按键。`);
+      return false;
+    } finally {
+      captureBusyRef.current = false;
+      setCaptureBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!captureKind) return undefined;
@@ -457,18 +483,31 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
   }, [captureKind]);
 
   useEffect(() => {
-    if (!captureKind) return undefined;
+    if (!captureKind) {
+      pendingSingleModRef.current = null;
+      return undefined;
+    }
     const onKeyDown = async (event) => {
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat || captureBusyRef.current) return;
       const result = shortcutFromKeydown(event);
       if (result.kind === "cancel") {
+        pendingSingleModRef.current = null;
         setCaptureKind(null);
         setCaptureMessage("");
         return;
       }
-      if (result.kind === "waiting") return;
+      if (result.kind === "waiting") {
+        const modCount = Number(event.ctrlKey) + Number(event.altKey) + Number(event.shiftKey) + Number(event.metaKey);
+        if (nativePlatform === "macos" && modCount <= 1 && singleModifierFromCode(event.code)) {
+          pendingSingleModRef.current = event.code;
+        } else {
+          pendingSingleModRef.current = null;
+        }
+        return;
+      }
+      pendingSingleModRef.current = null;
       if (!captureReady) {
         setCaptureMessage("快捷键正在准备，请稍后再按一次。");
         return;
@@ -477,29 +516,29 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
         setCaptureMessage(result.message);
         return;
       }
-      if (shortcutConflict(settings, captureKind, result.value)) {
-        setCaptureMessage("这个组合键已经被其他入口使用，请换一个组合键。");
+      await commitShortcut(captureKind, result.value);
+    };
+    const onKeyUp = async (event) => {
+      const pending = pendingSingleModRef.current;
+      if (!pending || event.code !== pending) return;
+      pendingSingleModRef.current = null;
+      event.preventDefault();
+      event.stopPropagation();
+      if (captureBusyRef.current) return;
+      if (!captureReady) {
+        setCaptureMessage("快捷键正在准备，请稍后再按一次。");
         return;
       }
-      captureBusyRef.current = true;
-      setCaptureBusy(true);
-      setCaptureMessage("正在设置快捷键…");
-      try {
-        await desktopInvoke("set_shortcut", { key: captureKind, value: result.value }, true);
-        setSettings((before) => ({ ...before, [fields[captureKind]]: result.value }));
-        setCaptureKind(null);
-        setCaptureMessage("");
-        onNotice({ text: isTauri() ? "快捷键已更新" : "预览已更新，桌面应用中的全局快捷键需另行验证", ok: true });
-      } catch (error) {
-        setCaptureMessage(`未能设置：${describeError(error)}。请换一个组合键。`);
-      } finally {
-        captureBusyRef.current = false;
-        setCaptureBusy(false);
-      }
+      const single = singleModifierFromCode(event.code);
+      if (single) await commitShortcut(captureKind, single);
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [captureKind, captureReady, captureBusy, settings.shortcut, settings.askShortcut, settings.actionShortcut, settings.copyShortcut, settings.phraseShortcut]);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
+  }, [captureKind, captureReady, captureBusy, nativePlatform, settings.shortcut, settings.askShortcut, settings.actionShortcut, settings.copyShortcut, settings.phraseShortcut]);
 
   const beginCapture = (kind) => {
     if (busy || captureKind) return;
@@ -545,19 +584,27 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
 
   return (
     <section className="page-content">
-      <header className="page-heading"><div><span className="eyebrow">录音与输入</span><h1>快捷键</h1><p>录音快捷键按一次开始，再按一次结束。快捷短语按一次即可填入。点击组合键可更改，按 Esc 取消设置。</p></div></header>
+      <header className="page-heading"><div><span className="eyebrow">录音与输入</span><h1>快捷键</h1><p>{nativePlatform === "macos" ? "macOS 支持单按右侧修饰键（如 Right ⌥ Option、Right ⌘ Cmd），轻按开关、长按松开即结束；也支持常规组合键，按 Esc 取消设置。" : "录音快捷键按一次开始，再按一次结束。快捷短语按一次即可填入。点击组合键可更改，按 Esc 取消设置。"}</p></div></header>
       <div className="panel settings-list">
-        {rows.map(([kind, title, detail]) => (
-          <div key={kind} className={captureKind === kind ? "shortcut-row capturing" : "shortcut-row"}>
-            <div><strong>{title}</strong><span>{detail}</span></div>
-            <div className="shortcut-edit">
-              {shortcutButton(kind, title)}
+        {rows.map(([kind, title, detail]) => {
+          const preset = nativePlatform === "macos" ? (kind === "dictation" ? { value: "RightOption", label: "设为 Right ⌥" } : kind === "ask" ? { value: "RightCommand", label: "设为 Right ⌘" } : null) : null;
+          return (
+            <div key={kind} className={captureKind === kind ? "shortcut-row capturing" : "shortcut-row"}>
+              <div><strong>{title}</strong><span>{detail}</span></div>
+              <div className="shortcut-edit">
+                {preset && settings[fields[kind]] !== preset.value && !captureKind && (
+                  <button className="button quiet" type="button" disabled={busy || captureBusy} onClick={() => commitShortcut(kind, preset.value)}>{preset.label}</button>
+                )}
+                {shortcutButton(kind, title)}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
       <p className={`shortcut-capture-message ${captureMessage ? "error" : ""}`} role="status" aria-live="polite">
-        {captureMessage || (captureKind ? "同时按住 Ctrl、Alt 或 Win，再按字母、数字、空格、方向键、标点或 F1–F24。" : "新组合键设置成功后才会替换原有快捷键，各入口需使用不同的组合键。")}
+        {captureMessage || (captureKind
+          ? (nativePlatform === "macos" ? "单按右 Option / 右 Cmd 后松开即可绑定；或按组合键（Ctrl / Option / ⌘ + 主键）。" : "同时按住 Ctrl、Alt 或 Win，再按字母、数字、空格、方向键、标点或 F1–F24。")
+          : "新快捷键设置成功后才会替换原有绑定，各入口需使用不同的按键。")}
       </p>
       <div className="panel form-panel quick-phrase-panel">
         <div className="panel-title"><div className="icon-tile"><ClipboardText size={20} /></div><div><h2>快捷短语</h2><p>把常用内容保存下来，在输入框按快捷键直接填入。</p></div></div>

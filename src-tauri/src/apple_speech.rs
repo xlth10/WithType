@@ -190,6 +190,22 @@ fn wav_for_pcm(pcm: &[u8]) -> Vec<u8> {
     wav
 }
 
+/// Append trailing 16 kHz mono PCM16 silence so SFSpeechRecognizer does not
+/// clip final syllables right against the EOF boundary.
+fn pad_trailing_silence(wav: &[u8], ms: usize) -> Vec<u8> {
+    let extra_bytes = (RATE * ms / 1000) * 2;
+    if extra_bytes == 0 {
+        return wav.to_vec();
+    }
+    let Ok(pcm) = pcm_data(wav) else {
+        return wav.to_vec();
+    };
+    let mut padded = Vec::with_capacity(pcm.len() + extra_bytes);
+    padded.extend_from_slice(pcm);
+    padded.resize(pcm.len() + extra_bytes, 0);
+    wav_for_pcm(&padded)
+}
+
 /// Keep each SFSpeechRecognizer task below its short-dictation duration limit.
 /// Prefer a quiet 120 ms window within the final five seconds; continuous
 /// speech uses a hard 50 s boundary. No overlap means no duplicated words.
@@ -411,7 +427,8 @@ mod native {
         let mut text = String::new();
         for segment in segments {
             check_cancelled(&cancelled)?;
-            let recording = RecordingFile::create(&segment)?;
+            let padded = pad_trailing_silence(&segment, 240);
+            let recording = RecordingFile::create(&padded)?;
             let path = CString::new(recording.0.to_string_lossy().as_bytes())
                 .map_err(|_| "Apple 识别临时录音路径无效".to_string())?;
             let pointer = unsafe {
@@ -528,6 +545,17 @@ mod tests {
         assert!(parts
             .iter()
             .all(|part| pcm_data(part).unwrap().len() <= MAX_SEGMENT_SAMPLES * 2));
+    }
+
+    #[test]
+    fn pad_trailing_silence_extends_wav_with_zero_pcm() {
+        let wav = wav_for_pcm(&[0x34, 0x12, 0x78, 0x56]);
+        let padded = pad_trailing_silence(&wav, 240);
+        let pcm = pcm_data(&padded).unwrap();
+        let expected_extra = (RATE * 240 / 1000) * 2;
+        assert_eq!(pcm.len(), 4 + expected_extra);
+        assert_eq!(&pcm[..4], &[0x34, 0x12, 0x78, 0x56]);
+        assert!(pcm[4..].iter().all(|&b| b == 0));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! macOS AX focus ownership and one Cmd+V. Unsupported targets retain the result.
 use super::*;
+use crate::delivery::selection::SelectionStatus;
 use objc2::{class, msg_send, runtime::AnyObject};
 use std::{
     ffi::c_void,
@@ -17,6 +18,17 @@ struct Range {
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
+    static kCFBooleanTrue: CF;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
+    fn CFDictionaryCreate(
+        allocator: CF,
+        keys: *const CF,
+        values: *const CF,
+        num_values: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> CF;
     fn CFRelease(value: CF);
     fn CFEqual(a: CF, b: CF) -> u8;
     fn CFGetTypeID(value: CF) -> usize;
@@ -34,7 +46,9 @@ extern "C" {
 }
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    static kAXTrustedCheckOptionPrompt: CF;
     fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(options: CF) -> u8;
     fn AXUIElementCreateSystemWide() -> CF;
     fn AXUIElementCopyAttributeValue(element: CF, name: CF, value: *mut CF) -> i32;
     fn AXUIElementIsAttributeSettable(element: CF, name: CF, settable: *mut u8) -> i32;
@@ -130,6 +144,24 @@ pub(crate) fn learning_permission_granted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
 }
 
+pub(crate) fn request_accessibility_permission() -> bool {
+    unsafe {
+        let keys = [kAXTrustedCheckOptionPrompt];
+        let values = [kCFBooleanTrue];
+        let Some(options) = Object::own(CFDictionaryCreate(
+            ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            1,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks,
+        )) else {
+            return AXIsProcessTrusted() != 0;
+        };
+        AXIsProcessTrustedWithOptions(options.0) != 0
+    }
+}
+
 /// Retains exactly the verified target. It is moved to one observation worker,
 /// never shared with delivery and never used to modify the external field.
 pub(crate) struct FocusedCorrectionField {
@@ -214,27 +246,56 @@ fn targets() -> &'static Mutex<HashMap<String, Target>> {
     static VALUES: OnceLock<Mutex<HashMap<String, Target>>> = OnceLock::new();
     VALUES.get_or_init(Default::default)
 }
+fn extract_utf16_slice(text: &str, range: Range) -> Option<String> {
+    if range.length <= 0 {
+        return Some(String::new());
+    }
+    let start = usize::try_from(range.location).ok()?;
+    let len = usize::try_from(range.length).ok()?;
+    let end = start.checked_add(len)?;
+    let utf16: Vec<u16> = text.encode_utf16().collect();
+    if end > utf16.len() {
+        return None;
+    }
+    String::from_utf16(&utf16[start..end]).ok()
+}
+
+fn read_selection_context(
+    field: Option<&Object>,
+    reason: Reason,
+    range: Option<Range>,
+) -> SelectionContext {
+    if reason == Reason::OwnProcess {
+        return SelectionContext::status(SelectionStatus::Empty);
+    }
+    if reason == Reason::Password {
+        return SelectionContext::status(SelectionStatus::Protected);
+    }
+    let Some(field) = field else {
+        return SelectionContext::status(SelectionStatus::Unavailable);
+    };
+    if let Some(selected) = field.attr("AXSelectedText").and_then(|v| v.text()) {
+        return SelectionContext::selected(selected);
+    }
+    if let Some(r) = range {
+        if r.length <= 0 {
+            return SelectionContext::status(SelectionStatus::Empty);
+        }
+        if let Some(value) = field.attr("AXValue").and_then(|v| v.text()) {
+            if let Some(slice) = extract_utf16_slice(&value, r) {
+                return SelectionContext::selected(slice);
+            }
+        }
+    }
+    SelectionContext::status(SelectionStatus::Unavailable)
+}
+
 static SERIAL: Mutex<()> = Mutex::new(());
 fn snapshot(include_selection: bool) -> Target {
     let started = Instant::now();
     let sequence = clipboard_sequence();
-    if include_selection {
-        // AX providers are not yet verified for bounded selected text. Report
-        // this explicitly, without reading AXValue or changing the clipboard.
-        return Target {
-            field: None,
-            before: None,
-            selection: None,
-            sequence,
-            capture: CaptureInfo::new(Reason::ProviderUnsupported, 0).for_selection(true),
-            created: started,
-        };
-    }
-    let field = if unsafe { AXIsProcessTrusted() } != 0 {
-        focused()
-    } else {
-        None
-    };
+    let trusted = unsafe { AXIsProcessTrusted() } != 0;
+    let field = if trusted { focused() } else { None };
     let mut reason = if field.is_some() {
         Reason::Ready
     } else {
@@ -256,11 +317,16 @@ fn snapshot(include_selection: bool) -> Target {
             child: 0,
             process_id: pid as u32,
             focus_source: Some("macos_accessibility"),
-            text_source: Some("ax_value"),
+            text_source: Some(if include_selection {
+                "ax_selected_text"
+            } else {
+                "ax_value"
+            }),
             hresult: None,
         });
     }
-    let before = if reason == Reason::Ready {
+    let range = field.as_ref().and_then(selection);
+    let before = if !include_selection && reason == Reason::Ready {
         field
             .as_ref()
             .and_then(|f| f.attr("AXValue"))
@@ -268,10 +334,16 @@ fn snapshot(include_selection: bool) -> Target {
     } else {
         None
     };
-    let range = field.as_ref().and_then(selection);
     let mut capture = CaptureInfo::new(reason, started.elapsed().as_millis() as u64);
     capture.target = identity;
-    if unsafe { AXIsProcessTrusted() } == 0 {
+    if include_selection {
+        capture.selection = Some(if trusted {
+            read_selection_context(field.as_ref(), reason, range)
+        } else {
+            SelectionContext::status(SelectionStatus::Unavailable)
+        });
+    }
+    if !trusted {
         capture.message =
             "请在系统设置 → 隐私与安全性 → 辅助功能中允许 WithType；当前结果可手动复制".into();
     }
@@ -382,6 +454,14 @@ pub(super) fn deliver(
             return Ok(result);
         }
     }
+    let previous_clipboard = if auto {
+        arboard::Clipboard::new()
+            .and_then(|mut c| c.get_text())
+            .ok()
+            .filter(|prev| prev.len() <= 256 * 1024 && prev != &text)
+    } else {
+        None
+    };
     let mut result = match arboard::Clipboard::new().and_then(|mut c| c.set_text(&text)) {
         Ok(_) => Delivery::copied("已复制，可以粘贴"),
         Err(e) => return Ok(Delivery::retained(format!("复制失败，结果已保留：{e}"))),
@@ -463,8 +543,13 @@ pub(super) fn deliver(
         .and_then(|(before, range)| expected_value(before, range, &text));
     if let Some(expected) = expected {
         let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(700) {
-            thread::sleep(Duration::from_millis(35));
+        while started.elapsed() < Duration::from_millis(280) {
+            let step = if started.elapsed() < Duration::from_millis(90) {
+                15
+            } else {
+                25
+            };
+            thread::sleep(Duration::from_millis(step));
             let Some(field) = focused() else {
                 break;
             };
@@ -502,6 +587,21 @@ pub(super) fn deliver(
                 anchors,
                 flag,
             );
+        }
+    }
+    if matches!(result.status.as_str(), "inserted" | "sent") {
+        if let Some(prev) = previous_clipboard {
+            let expected_seq = sequence;
+            let _ = thread::Builder::new()
+                .name("withtype-clipboard-restore".into())
+                .spawn(move || {
+                    thread::sleep(Duration::from_millis(160));
+                    if clipboard_sequence() == expected_seq {
+                        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                            let _ = clipboard.set_text(prev);
+                        }
+                    }
+                });
         }
     }
     result.message = result.reason.message().into();
@@ -562,6 +662,22 @@ mod tests {
                 },
                 "x"
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_utf16_slice_reads_selection_accurately() {
+        assert_eq!(
+            extract_utf16_slice("前🙂选中文后", Range { location: 3, length: 3 }),
+            Some("选中文".into())
+        );
+        assert_eq!(
+            extract_utf16_slice("abc", Range { location: 1, length: 0 }),
+            Some(String::new())
+        );
+        assert_eq!(
+            extract_utf16_slice("abc", Range { location: 2, length: 5 }),
             None
         );
     }

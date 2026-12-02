@@ -9,8 +9,8 @@
 
 import { ASK_INSTRUCTION, BUILTIN_SKILLS, COMMAND_INSTRUCTION, SMART_INSTRUCTION, buildMessages, findBuiltinSkill } from "../text/builtinSkills.js";
 import { applyLearnedVocabulary, collectAsrHotWords } from "../vocabulary/rules.js";
-import { hasExplicitCorrection, needsSmartEditing } from "../text/dictationRouting.js";
-import { applyVocabulary, effectiveTextLength, lightlyCleanText, stripShortTrailingFullStop } from "../text/localText.js";
+import { hasExplicitCorrection, hasSpokenDisfluency, needsSmartEditing } from "../text/dictationRouting.js";
+import { applyVocabulary, cleanShortFillers, effectiveTextLength, formatCjkSpacing, lightlyCleanText, stripShortTrailingFullStop } from "../text/localText.js";
 import { parseOutputLanguage, translationInstruction } from "../text/outputLanguage.js";
 import { splitText, stablePrefix, referenceTail, TEXT_CHUNK_LIMIT } from "../text/segments.js";
 import { copyResult, normalizeDelivery } from "./delivery.js";
@@ -307,7 +307,7 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
   }
 
   async function callProcessText(snapshot, { task, rawText, instruction, outputFormat, skillId, template, context = "", prefix = "", budget = stageBudget(snapshot) }) {
-    const messages = buildMessages({ ...template, instruction, outputFormat, rawText, task, reference: task === "ask" ? snapshot.reference : undefined });
+    const messages = buildMessages({ ...template, instruction, outputFormat, rawText, task, reference: task === "ask" ? snapshot.reference : undefined, hotWords: snapshot.hotWords });
     if (context) messages[1].content = `前文仅作衔接参考，不得复述或增加当前段没有的事实：\n<<<CONTEXT>>>\n${referenceTail(context)}\n<<<END CONTEXT>>>\n\n${messages[1].content}`;
     const fast = ["translate", "smart"].includes(task) ? snapshot.settings.textFastModel : "";
     const fallback = String(snapshot.settings.textFallbackModels || "").split(/[\n,，]/).map((name) => name.trim()).filter(Boolean).slice(0, 5);
@@ -597,9 +597,14 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
     }
 
     // 普通口述整理失败时自动回退识别原文，同时把原因写入完成事件和历史。
+    // 若无文字服务或整理失败，仅对短句内的口水词做安全本地去口水兜底；长句保留完整原文供复核。
     // 提问、翻译、命令及明确运行的技能仍交给用户重试，避免输入指令句。
-    if (textFailure && intent === "dictation") finalText = corrected;
-    else if (textFailure) {
+    if (textFailure && intent === "dictation") {
+      const isShort = effectiveTextLength(corrected) <= SMART_DIRECT_OUTPUT_MAX_LENGTH;
+      finalText = snapshot.processingMode === "smart" && isShort && hasSpokenDisfluency(corrected)
+        ? stripShortTrailingFullStop(cleanShortFillers(corrected))
+        : corrected;
+    } else if (textFailure) {
       onEvent({
         type: "text-failed",
         requestId: snapshot.requestId,
@@ -645,9 +650,13 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
     }
 
     // 用户词库需作用于口述类最终成稿，防止模型再次改回错误术语。
+    // 非原文模式下的口述与整理结果补做一次确定性中英混排空格规范。
     // 语音命令生成的内容不是用户口述，不应用个人词库。
     if (intent !== "command") {
       finalText = applyVocabulary(applyLearnedVocabulary(finalText, snapshot.learnedEntries, snapshot.vocabulary), snapshot.vocabulary);
+      if ((intent === "dictation" || intent === "skill") && snapshot.processingMode !== "original") {
+        finalText = formatCjkSpacing(finalText);
+      }
     }
     if (intent === "skill" && snapshot.settings.skillDelivery === "card") {
       if (!guard(snapshot)) return { ok: false, stage: "cancelled", stale: true };

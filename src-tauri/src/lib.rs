@@ -11,6 +11,8 @@ mod history;
 mod withpin;
 #[cfg(target_os = "macos")]
 mod macos_crypto;
+#[cfg(target_os = "macos")]
+mod macos_hotkey;
 #[cfg(windows)]
 mod overlay_windows;
 mod quick_phrase;
@@ -99,6 +101,9 @@ fn open_macos_privacy_settings(permission: String) -> Result<(), String> {
     };
     #[cfg(target_os = "macos")]
     {
+        if permission == "accessibility" && delivery::request_accessibility_permission() {
+            return Ok(());
+        }
         std::process::Command::new("open")
             .arg(format!(
                 "x-apple.systempreferences:com.apple.preference.security?{pane}"
@@ -881,6 +886,7 @@ pub(crate) async fn transcribe_with_config(
                 mime,
                 config.endpoint,
                 config.model,
+                &config.hot_words,
                 cancelled,
             )
             .await
@@ -919,12 +925,41 @@ fn asr_client() -> &'static reqwest::Client {
     })
 }
 
+pub(crate) fn asr_hotwords_prompt(words: &[String]) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut terms = Vec::new();
+    let mut total_chars = 0usize;
+    for raw in words {
+        let word = raw.trim();
+        if word.is_empty() {
+            continue;
+        }
+        let lower = word.to_lowercase();
+        if !seen.insert(lower) {
+            continue;
+        }
+        let added = word.chars().count();
+        let sep = if terms.is_empty() { 0 } else { 2 };
+        if terms.len() >= 50 || total_chars + sep + added > 500 {
+            break;
+        }
+        total_chars += sep + added;
+        terms.push(word.to_string());
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(", "))
+    }
+}
+
 pub(crate) async fn transcribe_bytes_with_cancel(
     audio: Vec<u8>,
     filename: String,
     mime: &str,
     endpoint: String,
     model: String,
+    hot_words: &[String],
     cancelled: Option<Arc<AtomicBool>>,
 ) -> Result<TranscribeResponse, String> {
     let started = Instant::now();
@@ -934,9 +969,12 @@ pub(crate) async fn transcribe_bytes_with_cancel(
         .file_name(filename)
         .mime_str(mime)
         .map_err(|error| format!("录音格式无效：{error}"))?;
-    let form = reqwest::multipart::Form::new()
+    let mut form = reqwest::multipart::Form::new()
         .text("model", model)
         .part("file", part);
+    if let Some(prompt) = asr_hotwords_prompt(hot_words) {
+        form = form.text("prompt", prompt);
+    }
 
     let response = cancellable_request(
         asr_client()
@@ -1182,6 +1220,65 @@ fn cancel_paste(session_id: String) {
     delivery::cancel(&session_id);
 }
 
+fn is_single_modifier_value(value: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_hotkey::is_single_modifier(value)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = value;
+        false
+    }
+}
+
+fn canonical_single_modifier(value: &str) -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_hotkey::canonical_name(value)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = value;
+        None
+    }
+}
+
+fn shortcuts_equivalent(a: &str, b: &str) -> bool {
+    if let (Some(ca), Some(cb)) = (canonical_single_modifier(a), canonical_single_modifier(b)) {
+        return ca == cb;
+    }
+    a.parse::<Shortcut>()
+        .ok()
+        .zip(b.parse::<Shortcut>().ok())
+        .map(|(pa, pb)| pa == pb)
+        .unwrap_or_else(|| a.eq_ignore_ascii_case(b))
+}
+
+fn unregister_shortcut_binding(app: &AppHandle, kind: &str, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    if is_single_modifier_value(value) {
+        #[cfg(target_os = "macos")]
+        let _ = macos_hotkey::set_binding(app, kind, None);
+        let _ = (app, kind);
+    } else {
+        let _ = app.global_shortcut().unregister(value);
+    }
+}
+
+pub(crate) fn dispatch_shortcut_kind(app: &AppHandle, kind: &str) {
+    match kind {
+        "phrase" => insert_quick_phrase(app),
+        "copy" => background::trigger(app, "copy-last-result"),
+        "dictation" | "ask" | "action" => {
+            background::trigger(app, format!("toggle-{kind}").as_str());
+        }
+        _ => {}
+    }
+}
+
 /// 只替换目标键：
 /// 先把新键注册成功，再注销旧键；新键注册失败时保持旧键不动并报错。
 /// 这样用户改一个键失败，另一个键不会连带失效。
@@ -1193,6 +1290,9 @@ fn replace_shortcut(app: &AppHandle, kind: &str, value: &str) -> Result<(), Stri
     if trimmed.parse::<Shortcut>().ok() == "Escape".parse::<Shortcut>().ok() {
         return Err("Esc 用于取消当前任务，请选择其他快捷键".into());
     }
+    let stored = canonical_single_modifier(trimmed)
+        .map(str::to_string)
+        .unwrap_or_else(|| trimmed.to_string());
     let manager = app.global_shortcut();
     let state = app.state::<ShortcutRegistry>();
     let mut registered = state.inner().0.lock().map_err(|error| error.to_string())?;
@@ -1217,25 +1317,17 @@ fn replace_shortcut(app: &AppHandle, kind: &str, value: &str) -> Result<(), Stri
 
     // 四个入口的组合键必须互不相同。
     for other in others.filter(|value| !value.is_empty()) {
-        let same = other
-            .parse::<Shortcut>()
-            .ok()
-            .zip(trimmed.parse::<Shortcut>().ok())
-            .map(|(a, b)| a == b)
-            .unwrap_or_else(|| other == trimmed);
-        if same {
+        if shortcuts_equivalent(&other, &stored) {
             return Err("不同操作不能使用同一个快捷键".into());
         }
     }
 
-    if old == trimmed {
+    if old == stored {
         return Ok(());
     }
 
-    if trimmed.is_empty() {
-        if !old.is_empty() {
-            let _ = manager.unregister(old.as_str());
-        }
+    if stored.is_empty() {
+        unregister_shortcut_binding(app, kind, &old);
         registered.phrase.clear();
         *app.state::<QuickPhraseState>()
             .shortcut_error
@@ -1243,22 +1335,34 @@ fn replace_shortcut(app: &AppHandle, kind: &str, value: &str) -> Result<(), Stri
             .map_err(|e| e.to_string())? = None;
         return Ok(());
     }
-    manager
-        .register(trimmed)
-        .map_err(|error| format!("快捷键「{trimmed}」不可用：{error}"))?;
+
+    if let Some(canonical) = canonical_single_modifier(&stored) {
+        #[cfg(target_os = "macos")]
+        macos_hotkey::set_binding(app, kind, Some(canonical))?;
+        #[cfg(not(target_os = "macos"))]
+        let _ = canonical;
+    } else {
+        manager
+            .register(stored.as_str())
+            .map_err(|error| format!("快捷键「{stored}」不可用：{error}"))?;
+    }
 
     // 新键已经生效，这时才动旧键；旧键注销失败不影响结果，只是留下一个多余绑定。
-    if !old.is_empty() && old != trimmed {
-        let _ = manager.unregister(old.as_str());
+    if !old.is_empty() && !shortcuts_equivalent(&old, &stored) {
+        if is_single_modifier_value(&old) && !is_single_modifier_value(&stored) {
+            unregister_shortcut_binding(app, kind, &old);
+        } else if !is_single_modifier_value(&old) {
+            let _ = manager.unregister(old.as_str());
+        }
     }
 
     match kind {
-        "dictation" => registered.dictation = trimmed.to_string(),
-        "ask" => registered.ask = trimmed.to_string(),
-        "action" => registered.action = trimmed.to_string(),
-        "copy" => registered.copy = trimmed.to_string(),
+        "dictation" => registered.dictation = stored,
+        "ask" => registered.ask = stored,
+        "action" => registered.action = stored,
+        "copy" => registered.copy = stored,
         "phrase" => {
-            registered.phrase = trimmed.to_string();
+            registered.phrase = stored;
             *app.state::<QuickPhraseState>()
                 .shortcut_error
                 .lock()
@@ -1380,16 +1484,14 @@ fn refresh_shortcuts(app: &AppHandle) -> Vec<String> {
             old
         })
         .unwrap_or_default();
-    for value in [
-        &old.dictation,
-        &old.ask,
-        &old.action,
-        &old.copy,
-        &old.phrase,
+    for (kind, value) in [
+        ("dictation", &old.dictation),
+        ("ask", &old.ask),
+        ("action", &old.action),
+        ("copy", &old.copy),
+        ("phrase", &old.phrase),
     ] {
-        if !value.is_empty() {
-            let _ = app.global_shortcut().unregister(value.as_str());
-        }
+        unregister_shortcut_binding(app, kind, value);
     }
     let saved = load_settings(app.clone()).unwrap_or_default();
     let notices = register_shortcuts(
@@ -1626,13 +1728,13 @@ pub fn run() {
                     }
                     if !phrase.is_empty() && matches_shortcut(shortcut, &phrase) {
                         if event.state() == ShortcutState::Pressed {
-                            insert_quick_phrase(app);
+                            dispatch_shortcut_kind(app, "phrase");
                         }
                         return;
                     }
                     if !copy.is_empty() && matches_shortcut(shortcut, &copy) {
                         if event.state() == ShortcutState::Pressed {
-                            background::trigger(app, "copy-last-result");
+                            dispatch_shortcut_kind(app, "copy");
                         }
                         return;
                     }
@@ -1647,7 +1749,7 @@ pub fn run() {
                     };
                     if let Some(kind) = kind {
                         if event.state() == ShortcutState::Pressed {
-                            background::trigger(app, format!("toggle-{kind}").as_str());
+                            dispatch_shortcut_kind(app, kind);
                         }
                     }
                 })
@@ -2036,6 +2138,26 @@ mod tests {
             None
         )
         .is_err());
+    }
+
+    #[test]
+    fn asr_hotwords_prompt_dedups_and_caps_terms() {
+        assert_eq!(asr_hotwords_prompt(&[]), None);
+        assert_eq!(asr_hotwords_prompt(&["  ".into(), "".into()]), None);
+        let words = vec![
+            " Claude ".into(),
+            "claude".into(),
+            "ChatGPT".into(),
+            "Typeless".into(),
+        ];
+        assert_eq!(
+            asr_hotwords_prompt(&words).as_deref(),
+            Some("Claude, ChatGPT, Typeless")
+        );
+        let many: Vec<String> = (0..60).map(|i| format!("Term{i:02}")).collect();
+        let capped = asr_hotwords_prompt(&many).unwrap();
+        assert!(capped.chars().count() <= 500);
+        assert!(capped.split(", ").count() <= 50);
     }
 
     #[tokio::test]

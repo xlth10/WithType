@@ -22,10 +22,23 @@ export const SHORTCUT_FIELDS = Object.freeze({ dictation: "shortcut", ask: "askS
 // Super/Win/Command 这类别名都不应算成两个不同的组合键。裸字符串比对会漏掉这些，
 // 于是配置里能同时存下两个「其实一样」的键，重启后其中一个注册失败。
 const MODIFIER_ALIASES = { control: "ctrl", option: "alt", command: "super", cmd: "super", win: "super", meta: "super" };
+const SINGLE_MODIFIER_KEY_ALIASES = {
+  rightoption: "rightoption", rightopt: "rightoption", rightalt: "rightoption", roption: "rightoption", ropt: "rightoption", ralt: "rightoption",
+  leftoption: "leftoption", leftopt: "leftoption", leftalt: "leftoption", loption: "leftoption", lopt: "leftoption", lalt: "leftoption",
+  rightcommand: "rightcommand", rightcmd: "rightcommand", rightsuper: "rightcommand", rcommand: "rightcommand", rcmd: "rightcommand",
+  leftcommand: "leftcommand", leftcmd: "leftcommand", leftsuper: "leftcommand", lcommand: "leftcommand", lcmd: "leftcommand",
+  rightcontrol: "rightcontrol", rightctrl: "rightcontrol", rcontrol: "rightcontrol", rctrl: "rightcontrol",
+  rightshift: "rightshift", rshift: "rightshift",
+};
 
 /** 把一个快捷键字符串归一成可比较的形式；空值返回空串。 */
 export function shortcutKey(value) {
-  return String(value ?? "")
+  const raw = String(value ?? "");
+  if (!raw.includes("+")) {
+    const compact = raw.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+    if (compact in SINGLE_MODIFIER_KEY_ALIASES) return SINGLE_MODIFIER_KEY_ALIASES[compact];
+  }
+  return raw
     .split("+")
     .map((part) => part.trim().toLowerCase())
     .filter(Boolean)

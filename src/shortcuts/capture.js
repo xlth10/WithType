@@ -6,6 +6,32 @@ const MODIFIER_CODES = new Set([
   "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight",
 ]);
 
+export const SINGLE_MODIFIER_CODES = new Map(Object.entries({
+  AltRight: "RightOption",
+  AltLeft: "LeftOption",
+  MetaRight: "RightCommand",
+  MetaLeft: "LeftCommand",
+  ControlRight: "RightControl",
+  ShiftRight: "RightShift",
+}));
+
+const SINGLE_MODIFIER_LABELS = {
+  RightOption: { mac: "Right ⌥ Option", other: "Right Alt" },
+  LeftOption: { mac: "Left ⌥ Option", other: "Left Alt" },
+  RightCommand: { mac: "Right ⌘ Cmd", other: "Right Win" },
+  LeftCommand: { mac: "Left ⌘ Cmd", other: "Left Win" },
+  RightControl: { mac: "Right ⌃ Ctrl", other: "Right Ctrl" },
+  RightShift: { mac: "Right ⇧ Shift", other: "Right Shift" },
+};
+
+export function singleModifierFromCode(code) {
+  return SINGLE_MODIFIER_CODES.get(code) || null;
+}
+
+export function isSingleModifierCode(code) {
+  return SINGLE_MODIFIER_CODES.has(code);
+}
+
 // 主键白名单。要与后端能解析的范围（global-hotkey 的 parse_key）对齐：
 // 后端认得标点、方向键、NUMPAD、F13–F24 等，前端若只放行字母数字，
 // 用户就会觉得「某些键明明没被占用却录不进来」，而报错只说「请用字母、数字…」。
@@ -61,5 +87,10 @@ export function shortcutFromKeydown(event) {
 // 快捷键的「是不是同一个键」由 src/text/settingsMigration.js 的 shortcutKey 负责：
 // 那里同时给配置归一化用，只留一份实现。
 export function displayShortcut(value, platform = globalThis.navigator?.platform || "") {
-  return String(value || "").replaceAll("+", " + ").replaceAll("Super", /Mac/i.test(platform) ? "⌘" : "Win");
+  const raw = String(value || "").trim();
+  const isMac = /Mac/i.test(platform);
+  if (raw in SINGLE_MODIFIER_LABELS) {
+    return isMac ? SINGLE_MODIFIER_LABELS[raw].mac : SINGLE_MODIFIER_LABELS[raw].other;
+  }
+  return raw.replaceAll("+", " + ").replaceAll("Super", isMac ? "⌘" : "Win");
 }

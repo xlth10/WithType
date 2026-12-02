@@ -300,7 +300,7 @@ fn recognition_end(samples: &[f32], start: usize, apple: bool, finishing: bool) 
 #[cfg(any(windows, target_os = "macos"))]
 mod platform {
     use super::{
-        asr_wav_bytes, finish_transcription, has_voice, is_silent, join_transcripts,
+        asr_wav_bytes, finish_transcription, is_silent, join_transcripts,
         recognizable_tail, recognition_end, Resampler, OUTPUT_RATE,
     };
     use cpal::{
@@ -1147,7 +1147,7 @@ mod platform {
             && recognizable_tail(&samples[progress.committed..], asr.is_apple())
         {
             let end = recognition_end(&samples, progress.committed, asr.is_apple(), true).unwrap();
-            if asr.is_apple() && !has_voice(&samples[progress.committed..end]) {
+            if asr.is_apple() && is_silent(&samples[progress.committed..end]) {
                 progress.committed = end;
                 continue;
             }
@@ -1347,8 +1347,18 @@ mod platform {
             stream,
             worker,
             fault,
+            cancelled,
             ..
         } = active;
+        // 停录瞬间保留约 280ms 硬件采样缓冲，避免松键过快吞掉最后一个音节；按 Esc 取消时 20ms 内退出。
+        const STOP_TAIL_GRACE_MS: u64 = 280;
+        const STOP_TAIL_POLL_MS: u64 = 20;
+        let grace_started = Instant::now();
+        while !cancelled.load(Ordering::Relaxed)
+            && grace_started.elapsed() < Duration::from_millis(STOP_TAIL_GRACE_MS)
+        {
+            thread::sleep(Duration::from_millis(STOP_TAIL_POLL_MS));
+        }
         drop(stream);
         let outcome = worker.join().map_err(|_| "录音处理线程异常退出")?;
         let mut state = store().lock().map_err(|e| e.to_string())?;

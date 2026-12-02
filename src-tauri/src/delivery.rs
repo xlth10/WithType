@@ -198,7 +198,9 @@ pub fn cancel(id: &str) {
 mod platform;
 
 #[cfg(target_os = "macos")]
-pub(crate) use platform::{learning_permission_granted, FocusedCorrectionField};
+pub(crate) use platform::{
+    learning_permission_granted, request_accessibility_permission, FocusedCorrectionField,
+};
 #[cfg(target_os = "macos")]
 #[path = "delivery/macos.rs"]
 mod platform;

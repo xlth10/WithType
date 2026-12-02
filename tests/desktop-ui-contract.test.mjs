@@ -77,15 +77,13 @@ test("model settings keep only actionable guidance", async () => {
   ]) assert.ok(!textSettings.includes(redundantCopy), `redundant copy remains: ${redundantCopy}`);
 });
 
-test("recoverable recordings render after the active page content", async () => {
+test("recoverable recordings live in History rather than cluttering Overview", async () => {
   const app = await read("src/App.jsx");
-  const css = await read("src/styles.css");
-  const overview = app.slice(app.indexOf("function Overview("), app.indexOf("export function App()"));
-  const lastResult = overview.indexOf('className="last-result panel"');
-  const recoverableRecordings = overview.indexOf("{recoverableAudio.filter");
-  assert.ok(lastResult >= 0, "latest result section was not found");
-  assert.ok(recoverableRecordings > lastResult, "recoverable recordings must be the final overview section");
-  assert.match(css, /\.overview > \.failure-panel \{ margin-top: 12px; margin-bottom: 0; \}/);
+  const overview = app.slice(app.indexOf("function Overview("), app.indexOf("export function App("));
+  const history = app.slice(app.indexOf("function History("), app.indexOf("function Overview("));
+  assert.ok(overview.includes('className="last-result panel"'), "latest result section was not found");
+  assert.ok(!overview.includes("recoverableAudio.filter"), "Overview should stay uncluttered by recoverable audio cards");
+  assert.ok(history.includes("recoverableAudio.filter"), "recoverable recordings should live in History");
 });
 
 test("voice HUD keeps status accessible while background phases remain visible", async () => {

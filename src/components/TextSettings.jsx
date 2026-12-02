@@ -129,12 +129,6 @@ export function TextSettings({ settings, setSettings, invoke, onNotice, previewM
               onChange={(event) => patch({ textModel: event.target.value })}
             />
           </Field>
-          <Field label="快速模型（可选）" hint="语音整理和翻译优先使用；随心问与模板使用主模型。留空时使用主模型。">
-            <input value={settings.textFastModel || ""} onChange={(event) => patch({ textFastModel: event.target.value })} />
-          </Field>
-          <Field label="备用模型（可选）" hint="用逗号分隔。失败时按顺序尝试，共享本次整理的总等待预算。">
-            <input value={settings.textFallbackModels || ""} onChange={(event) => patch({ textFallbackModels: event.target.value })} />
-          </Field>
           <Field label="认证方式">
             <select
               value={settings.textAuthMode}
@@ -142,16 +136,6 @@ export function TextSettings({ settings, setSettings, invoke, onNotice, previewM
             >
               {AUTH_MODES.map((mode) => (
                 <option key={mode.value} value={mode.value}>{mode.label}</option>
-              ))}
-            </select>
-          </Field>
-          <Field label="本次整理总等待预算" hint="包括分段处理与备用模型；耗尽后普通口述保留原文。">
-            <select
-              value={settings.textTimeoutMs}
-              onChange={(event) => patch({ textTimeoutMs: Number(event.target.value) })}
-            >
-              {TIMEOUT_PRESETS.map((preset) => (
-                <option key={preset.value} value={preset.value}>{preset.label}</option>
               ))}
             </select>
           </Field>
@@ -168,18 +152,37 @@ export function TextSettings({ settings, setSettings, invoke, onNotice, previewM
             </div>
           </Field>
         </div>
-        <div className="form-grid">
-          <Field label="流式预览" hint="在概览显示生成进展；服务不支持时回退完整响应。">
-            <select value={settings.textStreaming === false ? "off" : "on"} onChange={(event) => patch({ textStreaming: event.target.value === "on" })}>
-              <option value="on">开启</option><option value="off">关闭</option>
-            </select>
-          </Field>
-          <Field label="录音期间提前整理" hint="仅语音输入的自动整理模式生效，会增加文字请求。">
-            <select value={settings.textIncremental ? "on" : "off"} onChange={(event) => patch({ textIncremental: event.target.value === "on" })}>
-              <option value="off">关闭</option><option value="on">开启</option>
-            </select>
-          </Field>
-        </div>
+        <details className="advanced-fold">
+          <summary>高级选项：快速模型、备用模型、等待预算与流式整理</summary>
+          <div className="form-grid">
+            <Field label="快速模型（可选）" hint="语音整理和翻译优先使用；随心问与模板使用主模型。留空时使用主模型。">
+              <input value={settings.textFastModel || ""} onChange={(event) => patch({ textFastModel: event.target.value })} />
+            </Field>
+            <Field label="备用模型（可选）" hint="用逗号分隔。失败时按顺序尝试，共享本次整理的总等待预算。">
+              <input value={settings.textFallbackModels || ""} onChange={(event) => patch({ textFallbackModels: event.target.value })} />
+            </Field>
+            <Field label="本次整理总等待预算" hint="包括分段处理与备用模型；耗尽后普通口述保留原文。">
+              <select
+                value={settings.textTimeoutMs}
+                onChange={(event) => patch({ textTimeoutMs: Number(event.target.value) })}
+              >
+                {TIMEOUT_PRESETS.map((preset) => (
+                  <option key={preset.value} value={preset.value}>{preset.label}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="流式预览" hint="显示实时生成进展；服务不支持时回退完整响应。">
+              <select value={settings.textStreaming === false ? "off" : "on"} onChange={(event) => patch({ textStreaming: event.target.value === "on" })}>
+                <option value="on">开启</option><option value="off">关闭</option>
+              </select>
+            </Field>
+            <Field label="录音期间提前整理" hint="仅语音输入的自动整理模式生效，会增加文字请求。">
+              <select value={settings.textIncremental ? "on" : "off"} onChange={(event) => patch({ textIncremental: event.target.value === "on" })}>
+                <option value="off">关闭</option><option value="on">开启</option>
+              </select>
+            </Field>
+          </div>
+        </details>
         <div className="form-actions">
           <button
             className="button secondary"

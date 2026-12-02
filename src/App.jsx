@@ -244,41 +244,77 @@ function todayPrefix() {
   return `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}`;
 }
 
-function Sidebar({ page, setPage, online, settings }) {
+function yesterdayPrefix() {
+  const now = new Date(Date.now() - 86_400_000);
+  return `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function historyDayGroup(item) {
+  if (typeof item?.savedAt === "number" && Number.isFinite(item.savedAt)) {
+    const d = new Date(item.savedAt);
+    const key = `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
+    if (key === todayPrefix()) return "今天";
+    if (key === yesterdayPrefix()) return "昨天";
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+  }
+  const time = String(item?.time || "");
+  const dateMatch = time.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+  if (!dateMatch) return time === "示例" ? "示例" : "更早";
+  const key = `${dateMatch[1]}/${dateMatch[2].padStart(2, "0")}/${dateMatch[3].padStart(2, "0")}`;
+  if (key === todayPrefix()) return "今天";
+  if (key === yesterdayPrefix()) return "昨天";
+  return `${dateMatch[1]}年${Number(dateMatch[2])}月${Number(dateMatch[3])}日`;
+}
+
+function historyClockLabel(item) {
+  const time = String(item?.time || "");
+  const clockMatch = time.match(/(\d{1,2}:\d{2})/);
+  if (clockMatch) return clockMatch[1].padStart(5, "0");
+  if (typeof item?.savedAt === "number" && Number.isFinite(item.savedAt)) {
+    return new Date(item.savedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+  return time || "--:--";
+}
+
+function Sidebar({ page, setPage, online, settings, settingsTab, openSettings, recoverableCount = 0 }) {
   const apple = isAppleAsr(settings);
   const primaryItems = [
-    ["home", House, "开始", "1"],
+    ["home", House, "首页", "1"],
     ["history", ClockCounterClockwise, "历史记录", "2"],
-    ["skills", PuzzlePiece, "整理模板", "3"],
-    ["vocabulary", BookOpenText, "个人词库", "4"],
+    ["vocabulary", BookOpenText, "词典", "3"],
+    ["skills", PuzzlePiece, "整理模板", "4"],
   ];
-  const preferenceItems = [
-    ["writing", Sparkle, "文字整理", ""],
-    ["shortcut", Keyboard, "快捷键", ""],
-    ["model", GearSix, "服务设置", ","],
-    ["appearance", PaintBrush, "外观", ""],
-  ];
-  const renderNav = (items) => items.map(([id, Icon, label, keyHint]) => (
-    <button className={page === id ? "active" : ""} key={id} onClick={() => setPage(id)} aria-current={page === id ? "page" : undefined} aria-label={label} title={keyHint ? `${label} (⌘${keyHint})` : label}>
-      <Icon size={18} weight={page === id ? "fill" : "regular"} />
-      <span>{label}</span>
-    </button>
-  ));
+  const engineCaption = apple
+    ? (online ? "Apple 语音已就绪" : "Apple 语音待检查")
+    : (settings.textModel ? `${settings.textModel}` : online ? "语音服务已就绪" : "语音服务待设置");
   return (
     <aside className="sidebar">
       <div className="brand-row"><Logo /><div><strong>{BRAND.name}</strong><span>{BRAND.description}</span></div></div>
       <nav aria-label="主导航">
-        <span className="nav-section-label">工作台</span>
-        {renderNav(primaryItems)}
-        <span className="nav-section-label">偏好设置</span>
-        {renderNav(preferenceItems)}
+        {primaryItems.map(([id, Icon, label, keyHint]) => {
+          const isActive = !settingsTab && page === id;
+          const badge = id === "history" && recoverableCount > 0 ? recoverableCount : 0;
+          return (
+            <button className={isActive ? "active" : ""} key={id} onClick={() => setPage(id)} aria-current={isActive ? "page" : undefined} aria-label={badge ? `${label}，${badge} 条待处理录音` : label} title={`${label} (⌘${keyHint})`}>
+              <Icon size={18} weight={isActive ? "fill" : "regular"} />
+              <span>{label}</span>
+              {badge ? <span className="nav-badge">{badge}</span> : <span className="nav-shortcut-hint">⌘{keyHint}</span>}
+            </button>
+          );
+        })}
       </nav>
       <div className="sidebar-bottom">
-        <div className="privacy-line"><ShieldCheck size={16} weight="fill" /><span>{apple ? "音频由 Apple 在本机识别" : "录音发往所选语音服务"}</span></div>
-        <button type="button" className="server-line server-line-btn" onClick={() => setPage("model")} title="前往服务设置">
+        <button type="button" className="server-line server-line-btn" onClick={() => openSettings("model")} title="打开语音与模型配置">
           <StatusDot online={online} />
-          <span>{apple ? online ? "本机识别已就绪" : "本机识别待检查" : online ? "语音服务已就绪" : "语音服务尚未测试"}</span>
+          <span>{engineCaption}</span>
         </button>
+        <div className="sidebar-utility-row">
+          <button type="button" className={`sidebar-settings-btn${settingsTab ? " active" : ""}`} onClick={() => openSettings(settingsTab || "model")} title="设置 (⌘,)">
+            <GearSix size={16} weight={settingsTab ? "fill" : "regular"} />
+            <span>设置</span>
+            <span className="nav-shortcut-hint">⌘,</span>
+          </button>
+        </div>
       </div>
     </aside>
   );
@@ -356,11 +392,7 @@ function ModelSettings({ settings, setSettings, online, testing, testConnection,
     return () => cancelAnimationFrame(frame);
   }, [returnToTemplates]);
   return <section className="page-content models-page">
-    <header className="page-heading"><div><h1>服务设置</h1></div></header>
-    <nav className="model-jump-links" aria-label="模型分工">
-      <a href="#speech-model"><Waveform size={22} /><span><strong>语音识别</strong><small>{speechModelLabel(settings)}</small></span><ArrowRight size={17} /></a>
-      <a href="#text-model"><TextT size={22} /><span><strong>文字处理</strong><small>{settings.textModel || "自动整理 · 提问 · 翻译 · 模板"}</small></span><ArrowRight size={17} /></a>
-    </nav>
+    <header className="page-heading"><div><h1>语音与模型</h1><p>配置语音识别方式、文字整理模型与系统权限；密钥只保存在本机系统凭据库。</p></div></header>
     {!isTauri() && <p className="model-preview-note">当前为浏览器预览。连接测试和密钥保存请在桌面应用中完成。</p>}
     {nativePlatform === "macos" && <MacPermissions invoke={desktopInvoke} locale={settings.appleSpeechLocale} apple={isAppleAsr(settings)} />}
     <SpeechSettings settings={settings} setSettings={setSettings} online={online} testing={testing} testConnection={testConnection} onNotice={onNotice} onKeySaved={onSpeechKeySaved} nativePlatform={nativePlatform} appleStatus={appleStatus} />
@@ -382,7 +414,7 @@ function WritingSettings({ settings, setSettings, customSkills, onSelectSkill, t
   const selectedMode = settings.processingMode === "corrected" ? "original" : settings.processingMode;
   return (
     <section className="page-content">
-      <header className="page-heading"><div><span className="eyebrow">日常语音输入</span><h1>文字整理</h1><p>选择适合你的处理方式。提问和动作快捷键在“快捷键”页单独设置。</p></div></header>
+      <header className="page-heading"><div><h1>文字整理</h1><p>选择日常语音输入的整理风格；提问与动作快捷键可在“快捷键”中单独指定。</p></div></header>
       <div className="mode-grid" role="group" aria-label="文字整理模式">
         {PROCESSING_MODES.filter((id) => id !== "corrected").map((id) => {
           const item = MODE_META[id];
@@ -584,7 +616,7 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
 
   return (
     <section className="page-content">
-      <header className="page-heading"><div><span className="eyebrow">录音与输入</span><h1>快捷键</h1><p>{nativePlatform === "macos" ? "macOS 支持单按右侧修饰键（如 Right ⌥ Option、Right ⌘ Cmd），轻按开关、长按松开即结束；也支持常规组合键，按 Esc 取消设置。" : "录音快捷键按一次开始，再按一次结束。快捷短语按一次即可填入。点击组合键可更改，按 Esc 取消设置。"}</p></div></header>
+      <header className="page-heading"><div><h1>快捷键</h1><p>{nativePlatform === "macos" ? "macOS 支持单按右侧修饰键（如 Right ⌥ Option、Right ⌘ Cmd），轻按开关、长按松开即结束；也支持常规组合键，按 Esc 取消设置。" : "录音快捷键按一次开始，再按一次结束。快捷短语按一次即可填入。点击组合键可更改，按 Esc 取消设置。"}</p></div></header>
       <div className="panel settings-list">
         {rows.map(([kind, title, detail]) => {
           const preset = nativePlatform === "macos" ? (kind === "dictation" ? { value: "RightOption", label: "设为 Right ⌥" } : kind === "ask" ? { value: "RightCommand", label: "设为 Right ⌘" } : null) : null;
@@ -650,7 +682,7 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
   );
 }
 
-function History({ onCopy, withPin, history, historyTarget, historyReady, onClear, onTeach, onExport, onRetranscribe, retentionDays, onRetentionChange, keepAudio, onKeepAudioChange, busy }) {
+function History({ onCopy, withPin, history, historyTarget, historyReady, onClear, onTeach, onExport, onRetranscribe, retentionDays, onRetentionChange, keepAudio, onKeepAudioChange, recoverableAudio = [], pendingAudioSessionId, onDiscardAudio, onDiscardAllAudio, onRecoverAudio, busy }) {
   const [withPinDraft, setWithPinDraft] = useState(null);
   const [query, setQuery] = useState("");
   const [intentFilter, setIntentFilter] = useState("all");
@@ -716,6 +748,21 @@ function History({ onCopy, withPin, history, historyTarget, historyReady, onClea
     copyTimerRef.current = setTimeout(() => setCopiedId(null), 1600);
   };
 
+  const groupedDays = useMemo(() => {
+    const groups = [];
+    const byLabel = new Map();
+    for (const item of filtered) {
+      const label = historyDayGroup(item);
+      if (!byLabel.has(label)) {
+        const entry = { label, items: [] };
+        byLabel.set(label, entry);
+        groups.push(entry);
+      }
+      byLabel.get(label).items.push(item);
+    }
+    return groups;
+  }, [filtered]);
+
   const filterChips = [
     ["all", "全部", history.length],
     ...Object.keys(INTENT_META)
@@ -727,15 +774,14 @@ function History({ onCopy, withPin, history, historyTarget, historyReady, onClea
     <section className="page-content">
       <header className="page-heading">
         <div>
-          <span className="eyebrow">本机记录</span>
           <h1>历史记录</h1>
-          <p>最多保留最近 50 条记录，在本机加密保存；应用与窗口名称不发送给模型。</p>
+          <p>最多保留最近 50 条记录，在本机加密保存；保留录音可原地重试。</p>
         </div>
         <div className="form-actions">
           <button type="button" className={`button secondary${showSettings ? " active-chip" : ""}`} aria-expanded={showSettings} onClick={() => setShowSettings((open) => !open)}>
             <SlidersHorizontal size={16} />记录设置
           </button>
-          <button className="button secondary" onClick={onExport}>导出历史</button>
+          <button className="button secondary" onClick={onExport}>导出</button>
           {history.length > 0 && <button className="button quiet" onClick={onClear}>清空</button>}
         </div>
       </header>
@@ -748,29 +794,60 @@ function History({ onCopy, withPin, history, historyTarget, historyReady, onClea
       )}
 
       {history.length > 0 && (
-        <div className="history-toolbar">
-          <label className="history-search">
-            <MagnifyingGlass size={16} aria-hidden="true" />
-            <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索正文、问题或来源应用 (⌘F)" aria-label="搜索历史记录" />
-            {query && <button type="button" className="history-search-clear" onClick={() => { setQuery(""); searchRef.current?.focus(); }} aria-label="清除搜索"><X size={14} /></button>}
-          </label>
+        <div className="history-toolbar-inline">
           {filterChips.length > 2 && (
-            <div className="history-filter-chips" role="group" aria-label="按类型筛选">
+            <div className="segmented-tabs" role="group" aria-label="按类型筛选">
               {filterChips.map(([key, label, count]) => (
-                <button key={key} type="button" className={`filter-pill${intentFilter === key ? " on" : ""}`} aria-pressed={intentFilter === key} onClick={() => setIntentFilter(key)}>
+                <button key={key} type="button" className={intentFilter === key ? "active" : ""} aria-pressed={intentFilter === key} onClick={() => setIntentFilter(key)}>
                   {label}<span>{count}</span>
                 </button>
               ))}
             </div>
           )}
+          <label className="compact-search">
+            <MagnifyingGlass size={15} aria-hidden="true" />
+            <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索记录或应用 (⌘F)" aria-label="搜索历史记录" />
+            {query && <button type="button" className="history-search-clear" onClick={() => { setQuery(""); searchRef.current?.focus(); }} aria-label="清除搜索"><X size={13} /></button>}
+          </label>
         </div>
       )}
 
       {historyTarget && historyReady && !target && <p className="withpin-result warn" role="status">找不到这条原记录，可能已删除或到期。</p>}
       {withPinDraft && withPin && <WithPinDraft key={withPinDraft.id} text={withPinDraft.text} sourceRef={withPinDraft.sourceRef} draftKey={`history:${withPinDraft.id}`} connection={withPin} autoExtract defaultKeepSource onClose={() => setWithPinDraft(null)} />}
 
-      <div className="history-list">
-        {history.length === 0 && (
+      <div className="timeline-groups">
+        {(() => {
+          const visibleRecoverable = recoverableAudio.filter((item) => item.sessionId !== pendingAudioSessionId);
+          return visibleRecoverable.length > 0 && (
+            <div className="timeline-day">
+              <div className="timeline-day-head">
+                <span className="timeline-day-label">待处理录音（{visibleRecoverable.length} · 自动保留 15 天）</span>
+                <button type="button" className="button quiet timeline-clear-btn" onClick={onDiscardAllAudio} disabled={busy}>全部清空</button>
+              </div>
+              <div className="panel timeline-group">
+                {visibleRecoverable.map((item) => (
+                  <article className="timeline-row always-actions" key={item.sessionId}>
+                    <span className="timeline-clock">{historyClockLabel({ savedAt: item.createdAtMs })}</span>
+                    <div className="timeline-main">
+                      <p className="history-body-text timeline-interrupted-text">
+                        {item.error || `录音未完成（约 ${Math.max(1, Math.ceil((item.audioMs || 0) / 1000))} 秒），本地音频已保留，可直接重新识别。`}
+                      </p>
+                    </div>
+                    <div className="timeline-actions">
+                      <button type="button" className="timeline-retry-btn" onClick={() => onRecoverAudio(item)} disabled={busy || Boolean(item.error)}>
+                        <Repeat size={14} /><span>重试</span>
+                      </button>
+                      <button type="button" className="icon-button" title="丢弃录音" aria-label="丢弃录音" onClick={() => onDiscardAudio(item)} disabled={busy}>
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+        {history.length === 0 && recoverableAudio.filter((item) => item.sessionId !== pendingAudioSessionId).length === 0 && (
           <div className="panel form-panel empty-stage">
             <ClockCounterClockwise size={26} weight="duotone" aria-hidden="true" />
             <strong>还没有语音记录</strong>
@@ -784,52 +861,62 @@ function History({ onCopy, withPin, history, historyTarget, historyReady, onClea
             <p className="empty-text">换个关键词试试，或按 Esc 清除筛选。</p>
           </div>
         )}
-        {filtered.map((item) => {
-          const meta = INTENT_META[item.intent] || INTENT_META.dictation;
-          const isRich = (item.intent === "ask" || item.intent === "skill") && /[\n#*`>-]/.test(item.text || "");
-          const appCtx = windowName(item.windowContext);
-          const isTarget = target === item;
-          return (
-            <article id={`history-${item.id}`} key={item.id} className={isTarget ? "history-focused" : undefined} tabIndex={isTarget ? -1 : undefined}>
-              <div className="history-main">
-                <div className="history-head">
-                  <span className={`intent-pill intent-${item.intent || "dictation"}`}>{meta.label}</span>
-                  <span className="history-time">{item.time}</span>
-                  {appCtx && <span className="history-ctx">{appCtx}</span>}
-                  <span className="history-chars">{(item.text || "").length} 字</span>
-                </div>
-                {item.intent === "ask" && item.rawText && <p className="history-question-line">问：{item.rawText}</p>}
-                {isRich ? <MarkdownBody text={item.text} className="history-rich-body" /> : <p className="history-body-text">{item.text}</p>}
-                {typeof item.asrText === "string" && item.asrText !== item.text && <details className="history-stages">
-                  <summary>查看处理前后</summary>
-                  <p><strong>识别原文</strong><br />{item.asrText}</p>
-                  {item.correctedText !== item.asrText && <p><strong>词库处理后</strong><br />{item.correctedText}</p>}
-                </details>}
-                {item.intent === "dictation" && <HistoryCorrection item={item} onTeach={onTeach} />}
-                <span className="history-meta">{item.ms} ms{item.breakdown ? ` · ${item.breakdown}` : ""}</span>
-              </div>
-              <div className="history-actions">
-                {item.audioSessionId && <button type="button" title="用当前模型重新转写" aria-label="用当前模型重新转写" onClick={() => onRetranscribe(item)} disabled={busy}><Repeat size={17} /></button>}
-                {withPin && item.text && <button type="button" title="存为 WithPin 待办" aria-label="存为 WithPin 待办" disabled={Boolean(withPinDraft)} onMouseDown={(event) => event.preventDefault()} onClick={() => {
-                  const selection = window.getSelection();
-                  const row = document.getElementById(`history-${item.id}`);
-                  const selected = row?.contains(selection?.anchorNode) && row?.contains(selection?.focusNode) ? selection.toString().trim() : "";
-                  const sourceRef = /^[A-Za-z0-9_-]{1,100}$/.test(item.id) ? `withtype://history/${item.id}` : undefined;
-                  setWithPinDraft({ id: item.id, text: selected || item.text, sourceRef });
-                }}><ClipboardText size={17} /></button>}
-                <button type="button" className={copiedId === item.id ? "copied" : undefined} title="复制" aria-label="复制" onClick={() => handleCopyItem(item)}>
-                  {copiedId === item.id ? <Check size={17} weight="bold" /> : <Copy size={17} />}
-                </button>
-              </div>
-            </article>
-          );
-        })}
+        {groupedDays.map((group) => (
+          <div className="timeline-day" key={group.label}>
+            <div className="timeline-day-label">{group.label}</div>
+            <div className="panel timeline-group">
+              {group.items.map((item) => {
+                const meta = INTENT_META[item.intent] || INTENT_META.dictation;
+                const isRich = (item.intent === "ask" || item.intent === "skill") && /[\n#*`>-]/.test(item.text || "");
+                const appCtx = windowName(item.windowContext);
+                const isTarget = target === item;
+                const needsRetryEmphasis = Boolean(item.audioSessionId && !(item.text || "").trim());
+                return (
+                  <article id={`history-${item.id}`} key={item.id} className={`timeline-row${isTarget ? " history-focused" : ""}${needsRetryEmphasis ? " always-actions" : ""}`} tabIndex={isTarget ? -1 : undefined}>
+                    <span className="timeline-clock" title={item.time}>{historyClockLabel(item)}</span>
+                    <div className="timeline-main">
+                      {item.intent === "ask" && item.rawText && <p className="history-question-line">问：{item.rawText}</p>}
+                      <div className="timeline-body-wrap">
+                        {item.intent && item.intent !== "dictation" && <span className={`intent-pill intent-${item.intent}`}>{meta.label}</span>}
+                        {isRich ? <MarkdownBody text={item.text} className="history-rich-body" /> : <p className="history-body-text">{item.text || "录音待重新识别"}</p>}
+                      </div>
+                      {typeof item.asrText === "string" && item.asrText !== item.text && <details className="history-stages">
+                        <summary>查看处理前后</summary>
+                        <p><strong>识别原文</strong><br />{item.asrText}</p>
+                        {item.correctedText !== item.asrText && <p><strong>词库处理后</strong><br />{item.correctedText}</p>}
+                      </details>}
+                      {item.intent === "dictation" && <HistoryCorrection item={item} onTeach={onTeach} />}
+                      <div className="timeline-submeta">
+                        {appCtx && <span>{appCtx}</span>}
+                        <span>{(item.text || "").length} 字</span>
+                        {item.ms != null && <span>{item.ms} ms</span>}
+                      </div>
+                    </div>
+                    <div className="timeline-actions">
+                      {item.audioSessionId && <button type="button" className="timeline-retry-btn" title="用当前模型重新转写" aria-label="重新识别" onClick={() => onRetranscribe(item)} disabled={busy}><Repeat size={14} /><span>重试</span></button>}
+                      {withPin && item.text && <button type="button" className="icon-button" title="存为 WithPin 待办" aria-label="存为 WithPin 待办" disabled={Boolean(withPinDraft)} onMouseDown={(event) => event.preventDefault()} onClick={() => {
+                        const selection = window.getSelection();
+                        const row = document.getElementById(`history-${item.id}`);
+                        const selected = row?.contains(selection?.anchorNode) && row?.contains(selection?.focusNode) ? selection.toString().trim() : "";
+                        const sourceRef = /^[A-Za-z0-9_-]{1,100}$/.test(item.id) ? `withtype://history/${item.id}` : undefined;
+                        setWithPinDraft({ id: item.id, text: selected || item.text, sourceRef });
+                      }}><ClipboardText size={16} /></button>}
+                      <button type="button" className={`icon-button${copiedId === item.id ? " copied" : ""}`} title="复制" aria-label="复制" onClick={() => handleCopyItem(item)}>
+                        {copiedId === item.id ? <Check size={16} weight="bold" /> : <Copy size={16} />}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </div>
     </section>
   );
 }
 
-function Overview({ onCopy, settings, setSettings, history, customSkills, online, setPage, state, intent, phase, activeTrigger, toggleTask, lastResult, textReady, level, recoverableAudio, pendingAudioSessionId, onDiscardAudio, onRecoverAudio, taskBusy, retrying, nativePlatform, withPin }) {
+function Overview({ onCopy, settings, setSettings, history, vocabularyEntries = [], customSkills, online, setPage, state, intent, phase, activeTrigger, toggleTask, lastResult, textReady, level, nativePlatform, withPin }) {
   const [quickTodoOpen, setQuickTodoOpen] = useState(false);
   const [copiedLast, setCopiedLast] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -857,18 +944,23 @@ function Overview({ onCopy, settings, setSettings, history, customSkills, online
     return () => clearInterval(timer);
   }, [recording]);
 
-  const todayStats = useMemo(() => {
+  const rhythmStats = useMemo(() => {
     const prefix = todayPrefix();
-    let count = 0;
-    let chars = 0;
+    let todayCount = 0;
+    let todayChars = 0;
+    let totalChars = 0;
     for (const item of history || []) {
+      const len = (item.text || "").length;
+      totalChars += len;
       if (typeof item.time === "string" && item.time.startsWith(prefix)) {
-        count += 1;
-        chars += (item.text || "").length;
+        todayCount += 1;
+        todayChars += len;
       }
     }
-    return { count, chars };
-  }, [history]);
+    const autoLearnedCount = (vocabularyEntries || []).filter((entry) => entry.kind === "hotword" && entry.source === "auto").length;
+    const savedMin = totalChars > 0 ? Math.max(1, Math.round(totalChars / 75)) : 0;
+    return { todayCount, todayChars, totalChars, autoLearnedCount, savedMin };
+  }, [history, vocabularyEntries]);
 
   const startOrConfigure = (trigger) => {
     const actionNeedsText = trigger === "ask" || (trigger === "action" && settings.actionType !== "todo");
@@ -894,23 +986,16 @@ function Overview({ onCopy, settings, setSettings, history, customSkills, online
 
   return (
     <section className="page-content overview">
-      <header className="page-heading overview-heading">
-        <div>
-          <span className="eyebrow">{BRAND.description}</span>
-          <h1>{BRAND.name}</h1>
-        </div>
-        <button type="button" className="rhythm-pill" onClick={() => setPage("history")} title="查看历史记录">
-          {todayStats.count > 0 ? <>今日 <strong>{todayStats.count}</strong> 次 · <strong>{todayStats.chars}</strong> 字</> : <>今日尚未口述 · 按快捷键随时开说</>}
-        </button>
-      </header>
       <div className={`hero-card${recording ? " is-recording" : ""}${busy ? " is-processing" : ""}`} style={{ "--voice-level": Math.min(1, Math.max(0, level || 0)).toFixed(3) }}>
         <div className="hero-copy">
           <div className="hero-status-row">
-            <span className={`hero-status ${state}`}>{state === "idle" ? readyLabel : statusLabel(state, intent, phase)}</span>
+            <button type="button" className={`hero-status-link hero-status ${state}`} onClick={() => setPage("model")} title="查看语音与模型配置">
+              {state === "idle" ? readyLabel : statusLabel(state, intent, phase)}
+            </button>
             {recording && <span className="hero-timer">{formatDuration(elapsedSec)}</span>}
           </div>
           <h2>{recording ? (intent === "ask" ? "正在听你提问" : intent === "todo" ? "正在听取待办" : "正在聆听") : busy ? statusLabel(state, intent, phase) : !speechReady ? "连接语音服务" : "开口即落笔"}</h2>
-          <p>{recording ? "说完后再按同一快捷键，或点击下方「结束录音」立即成文。" : !speechReady ? apple ? "Apple 系统语音识别仅支持 macOS 桌面应用，可在服务设置中选择其他语音服务。" : "填写服务地址、模型名称和 API 密钥后，即可随时按快捷键口述。" : "在任意应用按快捷键直接说，松口自动整理并落到光标处；也可以随心问或口述待办。"}</p>
+          <p>{recording ? "说完后再按同一快捷键，或点击下方「结束录音」立即成文。" : !speechReady ? apple ? "Apple 系统语音识别仅支持 macOS 桌面应用，可在语音与模型中切换识别服务。" : "填写服务地址、模型名称和 API 密钥后，即可随时按快捷键口述。" : "在任意应用按快捷键直接说，松口自动整理并落到光标处；也可以随心问或口述待办。"}</p>
           <div className="hero-actions">
             <button className="button dark" onClick={() => startOrConfigure("dictation")} disabled={busy || locked("dictation")}>
               {recording && activeTrigger === "dictation" ? <Stop size={16} weight="fill" /> : <Microphone size={16} weight="fill" />}
@@ -951,54 +1036,68 @@ function Overview({ onCopy, settings, setSettings, history, customSkills, online
           <small>{recording ? "再按一次结束 · Esc 取消" : displayShortcut(settings.shortcut)}</small>
         </div>
       </div>
-      <div className="summary-grid">
-        <button className="summary-card" onClick={() => setPage("model")}>
-          <span><Waveform size={20} /></span>
-          <div>
-            <small>语音识别{withPin ? " · WithPin 已联机" : ""}</small>
-            <strong>{speechModelLabel(settings)}</strong>
-            <p>{apple ? !speechReady ? "仅限 macOS 桌面应用" : online ? "本机识别已就绪" : "首次输入时检查系统权限" : !speechReady ? "填写地址与模型名称" : online ? "测试通过" : "待测试连接"}</p>
+
+      <div className="home-grid">
+        <div className="home-main">
+          <div className="last-result panel">
+            <div className="panel-title slim">
+              <div className="last-result-heading">
+                <h2>最近一次</h2>
+                {lastIntent && <span className={`intent-pill intent-${lastResult.intent || "dictation"}`}>{lastIntent.label}</span>}
+                {lastResult?.text && <span className="last-result-meta">{lastResult.text.length} 字{lastResult.breakdown ? ` · ${lastResult.breakdown}` : ""}</span>}
+              </div>
+              {lastResult && <div className="last-result-actions">
+                {withPin && <button className="icon-button" type="button" aria-label="存为 WithPin 待办" title="存为 WithPin 待办" onClick={() => setQuickTodoOpen((open) => !open)}><ClipboardText size={17} aria-hidden="true" /></button>}
+                <button className={`icon-button${copiedLast ? " copied" : ""}`} type="button" aria-label="复制最近一次结果" title="复制最近一次结果" onClick={handleCopyLast}>{copiedLast ? <Check size={17} weight="bold" aria-hidden="true" /> : <Copy size={17} aria-hidden="true" />}</button>
+              </div>}
+            </div>
+            {lastResult?.text ? (
+              lastIsRich ? <MarkdownBody text={lastResult.text} className="result-text" /> : <p className="result-text">{lastResult.text}</p>
+            ) : (
+              <p className="empty-text">{speechReady ? "你的下一段语音输入会留在这里，方便随时复制或一键转为待办。" : "连接语音服务后，你的第一段输入会显示在这里。"}</p>
+            )}
+            {quickTodoOpen && withPin && lastResult?.text && <div style={{ marginTop: 14 }}><WithPinDraft key={lastResult.savedAt || lastResult.text} text={lastResult.text} sourceRef={lastResult.id && /^[A-Za-z0-9_-]{1,100}$/.test(String(lastResult.id)) ? `withtype://history/${lastResult.id}` : undefined} draftKey={`recent:${lastResult.savedAt || "latest"}`} connection={withPin} autoExtract defaultKeepSource onClose={() => setQuickTodoOpen(false)} /></div>}
           </div>
-          <CheckCircle size={20} weight={online ? "fill" : "regular"} className={online ? "summary-ok" : undefined} />
-        </button>
-        <button className="summary-card" onClick={() => setPage("writing")}>
-          <span><mode.icon size={20} /></span>
-          <div>
-            <small>当前整理策略</small>
-            <strong>{mode.label}</strong>
-            <p>{textReady || !needsText ? mode.detail : `${mode.detail}（文字服务尚未设置）`}</p>
-          </div>
-          <ArrowRight size={18} />
-        </button>
-      </div>
-      <div className="last-result panel">
-        <div className="panel-title slim">
-          <div className="last-result-heading">
-            <h2>最近一次</h2>
-            {lastIntent && <span className={`intent-pill intent-${lastResult.intent || "dictation"}`}>{lastIntent.label}</span>}
-            {lastResult?.text && <span className="last-result-meta">{lastResult.text.length} 字{lastResult.breakdown ? ` · ${lastResult.breakdown}` : ""}</span>}
-          </div>
-          {lastResult && <div className="last-result-actions">
-            {withPin && <button className="icon-button" type="button" aria-label="存为 WithPin 待办" title="存为 WithPin 待办" onClick={() => setQuickTodoOpen((open) => !open)}><ClipboardText size={17} aria-hidden="true" /></button>}
-            <button className={`icon-button${copiedLast ? " copied" : ""}`} type="button" aria-label="复制最近一次结果" title="复制最近一次结果" onClick={handleCopyLast}>{copiedLast ? <Check size={17} weight="bold" aria-hidden="true" /> : <Copy size={17} aria-hidden="true" />}</button>
-          </div>}
-        </div>
-        {lastResult?.text ? (
-          lastIsRich ? <MarkdownBody text={lastResult.text} className="result-text" /> : <p className="result-text">{lastResult.text}</p>
-        ) : (
-          <p className="empty-text">{speechReady ? "你的下一段语音输入会留在这里，方便随时复制或一键转为待办。" : "连接语音服务后，你的第一段输入会显示在这里。"}</p>
-        )}
-        {quickTodoOpen && withPin && lastResult?.text && <div style={{ marginTop: 14 }}><WithPinDraft key={lastResult.savedAt || lastResult.text} text={lastResult.text} sourceRef={lastResult.id && /^[A-Za-z0-9_-]{1,100}$/.test(String(lastResult.id)) ? `withtype://history/${lastResult.id}` : undefined} draftKey={`recent:${lastResult.savedAt || "latest"}`} connection={withPin} autoExtract defaultKeepSource onClose={() => setQuickTodoOpen(false)} /></div>}
-      </div>
-      {recoverableAudio.filter((item) => item.sessionId !== pendingAudioSessionId).map((item) => (
-        <div className="panel failure-panel" key={item.sessionId}>
-          <div className="panel-title slim"><div><h2>待处理录音</h2><p>{item.error || `约 ${Math.ceil(item.audioMs / 1000)} 秒，已加密保存在本机。`}</p></div></div>
-          <div className="form-actions">
-            <button className="button secondary" onClick={() => onDiscardAudio(item)} disabled={taskBusy || retrying}>丢弃录音</button>
-            <button className="button primary" onClick={() => onRecoverAudio(item)} disabled={taskBusy || retrying || Boolean(item.error)}>{retrying ? "正在识别" : "重新识别"}</button>
+
+          <div className="scene-section">
+            <div className="home-section-label">常用工作场景</div>
+            <div className="panel scene-grid">
+              <div className="scene-cell"><strong>IDE 与终端</strong><p>口述重构与注释，自动保留中英空格与技术词汇</p></div>
+              <div className="scene-cell"><strong>即时沟通</strong><p>短句零延迟直出，含口水词自动清理干净</p></div>
+              <div className="scene-cell"><strong>文档与邮件</strong><p>长段口述自动分点编号，条理自然可读</p></div>
+              <div className="scene-cell"><strong>选中随心问</strong><p>选中文字直接提问或改写，不反复切换窗口</p></div>
+              <div className="scene-cell"><strong>WithPin 待办</strong><p>「明早十点提醒我」提取时间直存待办</p></div>
+              <div className="scene-cell"><strong>越用越懂你</strong><p>粘贴后 4 秒内改字自动记住，下次更准</p></div>
+            </div>
           </div>
         </div>
-      ))}
+
+        <aside className="home-rail" aria-label="个人节奏与当前配置">
+          <div>
+            <div className="home-section-label">个人节奏</div>
+            <div className="panel metrics-card">
+              <button type="button" className="metric-row" onClick={() => setPage("history")}><span>今日口述</span><strong>{rhythmStats.todayCount} 次 · {rhythmStats.todayChars} 字</strong></button>
+              <button type="button" className="metric-row" onClick={() => setPage("history")}><span>累计成稿</span><strong>{rhythmStats.totalChars} 字</strong></button>
+              <button type="button" className="metric-row" onClick={() => setPage("vocabulary")}><span>自动学词</span><strong>{rhythmStats.autoLearnedCount} 条</strong></button>
+              <div className="metric-row"><span>约省时</span><strong>{rhythmStats.savedMin} min</strong></div>
+            </div>
+          </div>
+
+          <div>
+            <div className="home-section-label">当前状态</div>
+            <div className="panel rail-links">
+              <button type="button" className="rail-link-row" onClick={() => setPage("model")}>
+                <div><small>语音识别{withPin ? " · WithPin 已连" : ""}</small><strong>{speechModelLabel(settings)}</strong></div>
+                <ArrowRight size={15} />
+              </button>
+              <button type="button" className="rail-link-row" onClick={() => setPage("writing")}>
+                <div><small>整理策略</small><strong>{mode.label}</strong></div>
+                <ArrowRight size={15} />
+              </button>
+            </div>
+          </div>
+        </aside>
+      </div>
     </section>
   );
 }
@@ -1009,13 +1108,16 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
   const cardPreview = Boolean(previewParams.get("card"));
   const [windowLabel, setWindowLabel] = useState(() => isTauri() ? getCurrentWindow().label : cardPreview ? "answer" : overlayPreview ? "overlay" : "main");
   const previewPage = previewParams.get("page");
+  const initialSettingsTab = previewPage === "text" ? "model" : ["shortcut", "writing", "model", "appearance"].includes(previewPage) ? previewPage : null;
   const [page, setPage] = useState(() => {
     if (isTauri()) return "home";
-    if (previewPage === "text") return "model";
-    return ["shortcut", "vocabulary", "history", "skills", "writing", "model", "appearance"].includes(previewPage) ? previewPage : "home";
+    return ["history", "vocabulary", "skills"].includes(previewPage) ? previewPage : "home";
   });
+  const [settingsTab, setSettingsTab] = useState(() => isTauri() ? null : initialSettingsTab);
   const workspaceRef = useRef(null);
+  const settingsBodyRef = useRef(null);
   useEffect(() => { workspaceRef.current?.scrollTo({ top: 0, left: 0 }); }, [page]);
+  useEffect(() => { settingsBodyRef.current?.scrollTo({ top: 0, left: 0 }); }, [settingsTab]);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [hydrated, setHydrated] = useState(false);
   const welcomeText = normalizeWelcomeText(settings.welcomeText);
@@ -1025,7 +1127,16 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
   const [customSkills, setCustomSkills] = useState([]);
   const [editorSession, setEditorSession] = useState(null);
   const [returnToTemplates, setReturnToTemplates] = useState(false);
-  const navigatePage = (nextPage) => { setHistoryTarget(null); setReturnToTemplates(false); setPage(nextPage); };
+  const navigatePage = (nextPage) => {
+    setHistoryTarget(null);
+    setReturnToTemplates(false);
+    if (["shortcut", "writing", "model", "appearance"].includes(nextPage)) {
+      setSettingsTab(nextPage);
+      return;
+    }
+    setSettingsTab(null);
+    setPage(nextPage);
+  };
   const [vocabulary, setVocabulary] = useState(emptyVocabulary);
   const [vocabularyReady, setVocabularyReady] = useState(false);
   const vocabularyRef = useRef(vocabulary);
@@ -1970,6 +2081,20 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     } catch (error) { notify(`丢弃录音失败：${describeError(error)}`, false); }
   };
 
+  const discardAllRecoverableAudio = async () => {
+    const items = recoverableAudio.filter((entry) => entry.sessionId !== pendingFailure?.audioSessionId);
+    if (!items.length) return;
+    if (!await confirmDestructive(`清空全部 ${items.length} 段待处理录音？此操作无法撤销。`)) return;
+    try {
+      await Promise.all(items.map((item) => desktopInvoke("release_native_audio", { sessionId: item.sessionId })));
+      setRecoverableAudio((current) => current.filter((entry) => entry.sessionId === pendingFailure?.audioSessionId));
+      notify(`已清空 ${items.length} 段待处理录音`, true);
+    } catch (error) {
+      notify(`清空录音失败：${describeError(error)}`, false);
+      refreshRecoverableAudio();
+    }
+  };
+
   const insertRawText = async () => {
     if (!pendingFailure) return;
     try {
@@ -2266,11 +2391,17 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
   useEffect(() => {
     if (windowLabel !== "main") return undefined;
     const onKeyDown = (event) => {
+      if (event.key === "Escape" && settingsTab) {
+        if (document.querySelector(".shortcut-record.capturing")) return;
+        event.preventDefault();
+        setSettingsTab(null);
+        return;
+      }
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       if (document.querySelector(".shortcut-record.capturing")) return;
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
-      const map = { "1": "home", "2": "history", "3": "skills", "4": "vocabulary", ",": "model" };
+      const map = { "1": "home", "2": "history", "3": "vocabulary", "4": "skills", ",": "model" };
       const target = map[event.key];
       if (!target) return;
       event.preventDefault();
@@ -2278,7 +2409,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [windowLabel]);
+  }, [windowLabel, settingsTab]);
 
   if (windowLabel === "answer") {
     return <AnswerCard withPin={withPin} card={answerCard} onClose={closeAnswer} onFollowup={followupAnswer} onCopy={copyOutput} onInsert={requestInsert} />;
@@ -2298,25 +2429,25 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     );
   }
 
+  const settingsTabs = [
+    ["shortcut", Keyboard, "快捷键"],
+    ["writing", Sparkle, "文字整理"],
+    ["model", SlidersHorizontal, "语音与模型"],
+    ["appearance", PaintBrush, "外观与欢迎"],
+  ];
+
+  const visibleRecoverableCount = recoverableAudio.filter((item) => item.sessionId !== pendingFailure?.audioSessionId).length;
+
   return (
     <main className="app-shell">
-      <Sidebar page={page} setPage={navigatePage} online={online} settings={settings} />
+      <Sidebar page={page} setPage={navigatePage} online={online} settings={settings} settingsTab={settingsTab} openSettings={(tab) => setSettingsTab(tab)} recoverableCount={visibleRecoverableCount} />
       <section className="workspace" ref={workspaceRef}>
-        <div className="topbar">
-          <button type="button" className="topbar-status" onClick={() => navigatePage("model")} title="查看服务设置">
-            <StatusDot online={online} />
-            <span>{online ? "语音服务就绪" : "语音服务待连接"}</span>
-          </button>
-          {isTauri() && controllerStatus.phase !== "ready" && <span className="background-status warn" role="status">
-            {controllerStatus.phase === "suspended" ? "后台输入已暂停" : controllerStatus.phase === "failed" ? "后台输入暂不可用" : "后台输入准备中"}
+        {isTauri() && controllerStatus.phase !== "ready" && (
+          <div className="background-banner" role="status">
+            <span>{controllerStatus.phase === "suspended" ? "后台输入已暂停" : controllerStatus.phase === "failed" ? "后台输入暂不可用" : "后台输入准备中"}</span>
             {controllerStatus.phase === "failed" && <button className="button secondary topbar-recover" onClick={() => desktopInvoke("recover_voice_controller", {}).catch((error) => notify(describeError(error), false))}>恢复</button>}
-          </span>}
-          <div className="topbar-shortcuts">
-            <button className={`mini-shortcut${state === "recording" && currentTriggerRef.current === "dictation" ? " recording" : ""}`} title="语音输入" onClick={() => toggleTask("dictation")} disabled={state === "processing"}><Microphone size={15} weight="fill" />{displayShortcut(settings.shortcut)}</button>
-            <button className={`mini-shortcut${state === "recording" && currentTriggerRef.current === "ask" ? " recording" : ""}`} title="随心问" onClick={() => toggleTask("ask")} disabled={state === "processing" || (state === "recording" && currentTriggerRef.current !== "ask")}><Command size={15} />{displayShortcut(settings.askShortcut)}</button>
-            <button className={`mini-shortcut${state === "recording" && currentTriggerRef.current === "action" ? " recording" : ""}`} title={actionName(settings, customSkills)} onClick={() => toggleTask("action")} disabled={state === "processing" || (state === "recording" && currentTriggerRef.current !== "action")}>{settings.actionType === "todo" ? <ClipboardText size={15} /> : <PuzzlePiece size={15} />}{displayShortcut(settings.actionShortcut)}</button>
           </div>
-        </div>
+        )}
 
         {historyLoadError && <section className="panel failure-panel" role="status" aria-label="历史记录尚未读取">
           <div className="panel-title"><div><h2>历史记录尚未读取</h2><p>{historyLoadError}。录音已暂停，原记录保留；词库和设置仍可使用。</p></div></div>
@@ -2359,17 +2490,43 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
 
         <Suspense fallback={<PageLoading />}>
         <div key={page} className="page-stage">
-        {page === "appearance" && <AppearanceSettings settings={settings} setSettings={setSettings} ready={hydrated} onReplayEntrance={onReplayEntrance} />}
-        {page === "home" && <Overview withPin={withPin} onCopy={copyOutput} settings={settings} setSettings={setSettings} history={history} customSkills={customSkills} online={online} setPage={navigatePage} state={state} intent={intent} phase={phase} activeTrigger={currentTriggerRef.current} toggleTask={toggleTask} lastResult={lastResult} textReady={textReady} level={recorder.level} recoverableAudio={recoverableAudio} pendingAudioSessionId={pendingFailure?.audioSessionId} onDiscardAudio={discardAudio} onRecoverAudio={recoverAudio} taskBusy={busy} retrying={retrying} nativePlatform={nativePlatform} />}
-        {page === "model" && <ModelSettings settings={settings} setSettings={setSettings} online={online} testing={testing} testConnection={testConnection} onNotice={notify} onSpeechKeySaved={() => setOnline(false)} returnToTemplates={returnToTemplates} onReturnToTemplates={() => { setReturnToTemplates(false); setPage("skills"); }} nativePlatform={nativePlatform} appleStatus={appleStatus} withPinConnected={withPinConnected} setWithPinConnected={setWithPinConnected} />}
-        {page === "writing" && <WritingSettings settings={settings} setSettings={setSettings} customSkills={customSkills} onSelectSkill={onSelectSkill} textReady={textReady} />}
-        {page === "skills" && <SkillEditor editorSession={editorSession} setEditorSession={setEditorSession} onConfigureTextService={() => { setReturnToTemplates(true); setPage("model"); }} customSkills={customSkills} selectedSkillId={settings.actionType === "skill" ? settings.actionSkillId : ""} dailySkillId={settings.processingMode === "skill" ? settings.selectedSkillId : ""} onSelect={onSelectActionSkill} onSelectDaily={onSelectSkill} onRun={(id) => toggleTask("skill", id)} running={state === "recording" && currentTriggerRef.current === "skill"} onDeliveryChange={(value) => setSettings({ ...settingsRef.current, skillDelivery: value })} onSaveCustomSkills={saveCustomSkills} pipeline={pipeline} settings={settings} onNotice={notify} busy={busy} />}
-        {page === "shortcut" && <ShortcutSettings settings={settings} setSettings={setSettings} customSkills={customSkills} onNotice={notify} busy={busy} nativePlatform={nativePlatform} learningCapability={learningCapability} />}
+        {page === "home" && <Overview withPin={withPin} onCopy={copyOutput} settings={settings} setSettings={setSettings} history={history} vocabularyEntries={vocabulary.entries} customSkills={customSkills} online={online} setPage={navigatePage} state={state} intent={intent} phase={phase} activeTrigger={currentTriggerRef.current} toggleTask={toggleTask} lastResult={lastResult} textReady={textReady} level={recorder.level} nativePlatform={nativePlatform} />}
+        {page === "skills" && <SkillEditor editorSession={editorSession} setEditorSession={setEditorSession} onConfigureTextService={() => { setReturnToTemplates(true); setSettingsTab("model"); }} customSkills={customSkills} selectedSkillId={settings.actionType === "skill" ? settings.actionSkillId : ""} dailySkillId={settings.processingMode === "skill" ? settings.selectedSkillId : ""} onSelect={onSelectActionSkill} onSelectDaily={onSelectSkill} onRun={(id) => toggleTask("skill", id)} running={state === "recording" && currentTriggerRef.current === "skill"} onDeliveryChange={(value) => setSettings({ ...settingsRef.current, skillDelivery: value })} onSaveCustomSkills={saveCustomSkills} pipeline={pipeline} settings={settings} onNotice={notify} busy={busy} />}
         {page === "vocabulary" && <VocabularySettings settings={settings} setSettings={setSettings} vocabulary={vocabulary} onDismiss={dismissWord} onAddWord={(target) => saveVocabularyWord(target)} onEditWord={(item, target) => saveVocabularyWord(target, item)} onImportWords={importVocabularyWords} onExportWords={exportVocabularyWords} ready={vocabularyReady} capability={{ automaticLearningAvailable: learningCapability.available, learningPermissionGranted: learningCapability.permissionGranted, learningReason: learningCapability.reason, asrHintsAvailable: nativePlatform === "macos" && isAppleAsr(settings), asrLabel: isAppleAsr(settings) ? "Apple 系统语音识别" : "当前语音服务" }} />}
-        {page === "history" && <History withPin={withPin} onCopy={copyOutput} history={history} historyTarget={historyTarget} historyReady={historyReady} onClear={clearHistory} onTeach={teachCorrection} onExport={exportHistory} onRetranscribe={retranscribeHistory} retentionDays={settings.historyRetentionDays} onRetentionChange={changeHistoryRetention} keepAudio={settings.keepHistoryAudio} onKeepAudioChange={(value) => setSettings({ ...settingsRef.current, keepHistoryAudio: value })} busy={busy || retrying} />}
+        {page === "history" && <History withPin={withPin} onCopy={copyOutput} history={history} historyTarget={historyTarget} historyReady={historyReady} onClear={clearHistory} onTeach={teachCorrection} onExport={exportHistory} onRetranscribe={retranscribeHistory} retentionDays={settings.historyRetentionDays} onRetentionChange={changeHistoryRetention} keepAudio={settings.keepHistoryAudio} onKeepAudioChange={(value) => setSettings({ ...settingsRef.current, keepHistoryAudio: value })} recoverableAudio={recoverableAudio} pendingAudioSessionId={pendingFailure?.audioSessionId} onDiscardAudio={discardAudio} onDiscardAllAudio={discardAllRecoverableAudio} onRecoverAudio={recoverAudio} busy={busy || retrying} />}
         </div>
         </Suspense>
       </section>
+
+      {settingsTab && (
+        <div className="settings-overlay" role="dialog" aria-modal="true" aria-label="设置">
+          <aside className="settings-rail" aria-label="设置分类">
+            <div className="settings-rail-title">设置</div>
+            <nav>
+              {settingsTabs.map(([id, Icon, label]) => (
+                <button key={id} type="button" className={settingsTab === id ? "active" : ""} aria-current={settingsTab === id ? "page" : undefined} onClick={() => setSettingsTab(id)}>
+                  <Icon size={17} weight={settingsTab === id ? "fill" : "regular"} />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </nav>
+          </aside>
+          <div className="settings-overlay-body" ref={settingsBodyRef}>
+            <button type="button" className="settings-close-btn" aria-label="关闭设置" title="关闭设置 (Esc)" onClick={() => setSettingsTab(null)}>
+              <X size={18} />
+            </button>
+            <Suspense fallback={<PageLoading />}>
+              <div key={settingsTab} className="page-stage">
+                {settingsTab === "model" && <ModelSettings settings={settings} setSettings={setSettings} online={online} testing={testing} testConnection={testConnection} onNotice={notify} onSpeechKeySaved={() => setOnline(false)} returnToTemplates={returnToTemplates} onReturnToTemplates={() => { setReturnToTemplates(false); setSettingsTab(null); setPage("skills"); }} nativePlatform={nativePlatform} appleStatus={appleStatus} withPinConnected={withPinConnected} setWithPinConnected={setWithPinConnected} />}
+                {settingsTab === "writing" && <WritingSettings settings={settings} setSettings={setSettings} customSkills={customSkills} onSelectSkill={onSelectSkill} textReady={textReady} />}
+                {settingsTab === "shortcut" && <ShortcutSettings settings={settings} setSettings={setSettings} customSkills={customSkills} onNotice={notify} busy={busy} nativePlatform={nativePlatform} learningCapability={learningCapability} />}
+                {settingsTab === "appearance" && <AppearanceSettings settings={settings} setSettings={setSettings} ready={hydrated} onReplayEntrance={onReplayEntrance} />}
+              </div>
+            </Suspense>
+          </div>
+        </div>
+      )}
+
       <div role="status" aria-live="polite" aria-atomic="true">
         {notice?.ok && <NoticeToast key={notice.id} notice={notice} onClose={() => setNotice(null)} />}
       </div>

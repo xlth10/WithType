@@ -590,6 +590,29 @@ mod platform {
         Ok(samples)
     }
 
+    const RECOVERABLE_AUDIO_TTL_DAYS: u64 = 15;
+    const RECOVERABLE_AUDIO_MAX_COUNT: usize = 5;
+
+    pub(super) fn prune_recoverable_entries<T>(
+        mut items: Vec<(String, u64, T)>,
+        now_secs: u64,
+        ttl_days: u64,
+        max_count: usize,
+    ) -> (Vec<T>, Vec<String>) {
+        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        let cutoff = now_secs.saturating_sub(ttl_days.saturating_mul(86_400));
+        let mut kept = Vec::new();
+        let mut expired = Vec::new();
+        for (id, modified_secs, value) in items {
+            if modified_secs >= cutoff && kept.len() < max_count {
+                kept.push(value);
+            } else {
+                expired.push(id);
+            }
+        }
+        (kept, expired)
+    }
+
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct RecoverableAudio {
@@ -599,6 +622,7 @@ mod platform {
         /// 开始录音时的意图。恢复面板靠它把「重新转写」路由回原路径——
         /// 重启后前端的 pendingFailure 已丢，磁盘上这一份是唯一来源。
         intent: Option<String>,
+        created_at_ms: u64,
     }
 
     #[tauri::command]
@@ -611,8 +635,24 @@ mod platform {
     }
 
     fn list_recoverable_audio_inner(app: AppHandle) -> Result<Vec<RecoverableAudio>, String> {
-        let mut found = Vec::new();
-        for entry in fs::read_dir(spool_root(&app)?).map_err(|e| e.to_string())? {
+        let root = spool_root(&app)?;
+        let active_ids: std::collections::HashSet<String> = store()
+            .lock()
+            .map(|state| {
+                let mut ids: std::collections::HashSet<String> =
+                    state.stopping.keys().cloned().collect();
+                if let Some(active) = &state.active {
+                    ids.insert(active.session_id.clone());
+                }
+                ids
+            })
+            .unwrap_or_default();
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut candidates = Vec::new();
+        for entry in fs::read_dir(&root).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
                 continue;
@@ -621,7 +661,40 @@ mod platform {
                 continue;
             }
             let session_id = entry.file_name().to_string_lossy().into_owned();
-            let intent = fs::read_to_string(entry.path().join("intent.txt"))
+            if active_ids.contains(&session_id) {
+                continue;
+            }
+            let modified_secs = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|dur| dur.as_secs())
+                .unwrap_or(now_secs);
+            candidates.push((session_id, modified_secs, entry.path()));
+        }
+        let (kept_paths, expired_ids) = prune_recoverable_entries(
+            candidates,
+            now_secs,
+            RECOVERABLE_AUDIO_TTL_DAYS,
+            RECOVERABLE_AUDIO_MAX_COUNT,
+        );
+        for id in expired_ids {
+            let _ = fs::remove_dir_all(root.join(id));
+        }
+        let mut found = Vec::with_capacity(kept_paths.len());
+        for path in kept_paths {
+            let session_id = path
+                .file_name()
+                .map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let modified_secs = fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|dur| dur.as_secs())
+                .unwrap_or(now_secs);
+            let intent = fs::read_to_string(path.join("intent.txt"))
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty());
@@ -634,9 +707,9 @@ mod platform {
                 audio_ms,
                 error,
                 intent,
+                created_at_ms: modified_secs.saturating_mul(1000),
             });
         }
-        found.sort_by(|a, b| b.session_id.cmp(&a.session_id));
         Ok(found)
     }
 
@@ -2098,6 +2171,23 @@ mod tests {
         fn a_clean_session_has_no_warning_note() {
             assert!(recoverable_warning(&probe(40, 16_000, 0), true).is_none());
             assert!(recoverable_warning(&probe(40, 16_000, 0), false).is_none());
+        }
+
+        #[test]
+        fn prune_recoverable_entries_enforces_15_day_ttl_and_max_count() {
+            let now = 20 * 86_400;
+            let items = vec![
+                ("expired".into(), 4 * 86_400, "expired"),
+                ("keep-1".into(), 20 * 86_400, "keep-1"),
+                ("keep-2".into(), 19 * 86_400, "keep-2"),
+                ("keep-3".into(), 18 * 86_400, "keep-3"),
+                ("keep-4".into(), 17 * 86_400, "keep-4"),
+                ("keep-5".into(), 16 * 86_400, "keep-5"),
+                ("overflow".into(), 15 * 86_400, "overflow"),
+            ];
+            let (kept, expired) = prune_recoverable_entries(items, now, 15, 5);
+            assert_eq!(kept, vec!["keep-1", "keep-2", "keep-3", "keep-4", "keep-5"]);
+            assert_eq!(expired, vec!["overflow", "expired"]);
         }
     }
 }

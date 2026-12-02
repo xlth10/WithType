@@ -96,7 +96,7 @@ export function SkillEditor({ customSkills, selectedSkillId, dailySkillId, onSel
   };
 
   return <section className="page-content skills-page">
-    <header className="page-heading"><div><span className="eyebrow">文字处理</span><h1>整理模板</h1><p>润色日常表达，或整理成邮件、汇报和纪要；也可以保存自己的整理要求。</p></div><button className="button secondary" onClick={() => edit({ ...EMPTY, id: createSkillId() })} disabled={locked || Boolean(draft)}><Plus size={17} />新建模板</button></header>
+    <header className="page-heading"><div><h1>整理模板</h1><p>润色日常表达，或整理成邮件、汇报和纪要；也可以保存自己的整理要求。</p></div><button className="button secondary" onClick={() => edit({ ...EMPTY, id: createSkillId() })} disabled={locked || Boolean(draft)}><Plus size={17} />新建模板</button></header>
     <div className={`skill-layout ${draft ? "editing" : ""}`}>
       {!draft && <aside className="skill-list panel" aria-label="整理模板列表">
         <div className="skill-list-heading">常用模板 <span>{allSkills.length}</span></div>

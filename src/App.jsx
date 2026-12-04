@@ -4,7 +4,7 @@
 // 本地文字处理在 text/。App.jsx 自己不做 WAV 编码、不调 paste_text、不改写文本——
 // 一旦这里出现第二个上屏入口，取消竞态和「命令失败不落原文」这两条约定就会被绕过。
 
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowClockwise,
   ArrowLeft,
@@ -71,6 +71,7 @@ import {
   speechConfigured,
   speechModelLabel,
 } from "./dictation/asrProvider.js";
+import { historyTimingStages } from "./history/timings.js";
 import { createVoiceController } from "./dictation/controller.js";
 import { displayShortcut, shortcutFromKeydown, singleModifierFromCode } from "./shortcuts/capture.js";
 import { copyResult, cancelPendingInput, MANUAL_INSERT_DELAY_MS, MANUAL_INSERT_DELAY_SECONDS, normalizeDelivery, recentResult, needsResultCard } from "./dictation/delivery.js";
@@ -1017,6 +1018,7 @@ function History({ onCopy, withPin, history, historyTarget, historyReady, onClea
                 const meta = INTENT_META[item.intent] || INTENT_META.dictation;
                 const isRich = (item.intent === "ask" || item.intent === "skill") && /[\n#*`>-]/.test(item.text || "");
                 const appCtx = windowName(item.windowContext);
+                const timingStages = historyTimingStages(item.timings);
                 const isTarget = target === item;
                 const needsRetryEmphasis = Boolean(item.audioSessionId && !(item.text || "").trim());
                 return (
@@ -1028,16 +1030,23 @@ function History({ onCopy, withPin, history, historyTarget, historyReady, onClea
                         {item.intent && item.intent !== "dictation" && <span className={`intent-pill intent-${item.intent}`}>{meta.label}</span>}
                         {isRich ? <MarkdownBody text={item.text} className="history-rich-body" /> : <p className="history-body-text">{item.text || "录音待重新识别"}</p>}
                       </div>
-                      {typeof item.asrText === "string" && item.asrText !== item.text && <details className="history-stages">
-                        <summary>查看处理前后</summary>
-                        <p><strong>识别原文</strong><br />{item.asrText}</p>
-                        {item.correctedText !== item.asrText && <p><strong>词库处理后</strong><br />{item.correctedText}</p>}
+                      {(timingStages.length > 0 || (typeof item.asrText === "string" && item.asrText !== item.text)) && <details className="history-stages">
+                        <summary>查看处理详情</summary>
+                        {timingStages.length > 0 && <p className="history-timings">
+                          {timingStages.map(({ key, label, duration, slow }, index) => <Fragment key={key}>
+                            {index > 0 && <span aria-hidden="true"> · </span>}
+                            <span>{label} {duration}{slow && <> <strong>偏慢</strong></>}</span>
+                          </Fragment>)}
+                        </p>}
+                        {typeof item.asrText === "string" && item.asrText !== item.text && <>
+                          <p><strong>识别原文</strong><br />{item.asrText}</p>
+                          {item.correctedText && item.correctedText !== item.asrText && <p><strong>词库处理后</strong><br />{item.correctedText}</p>}
+                        </>}
                       </details>}
                       {item.intent === "dictation" && <HistoryCorrection item={item} onTeach={onTeach} />}
                       <div className="timeline-submeta">
                         {appCtx && <span>{appCtx}</span>}
                         <span>{(item.text || "").length} 字</span>
-                        {item.ms != null && <span>{item.ms} ms</span>}
                       </div>
                     </div>
                     <div className="timeline-actions">

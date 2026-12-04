@@ -156,6 +156,42 @@ pub(crate) fn model_dir_for(kind: LocalModelKind) -> PathBuf {
     root.join(kind.id())
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn voice_detector() -> Option<sherpa_onnx::VoiceActivityDetector> {
+    // Install a small bundled 16 kHz model on first use, including offline installs.
+    const MODEL: &[u8] = include_bytes!("../resources/silero_vad.onnx");
+    static INSTALL: Mutex<()> = Mutex::new(());
+    let _guard = INSTALL.lock().ok()?;
+    let dir = model_dir_for(LocalModelKind::SenseVoice).parent()?.join("vad");
+    let path = dir.join("silero-k2-9e2449e1.onnx");
+    if fs::read(&path).ok().as_deref() != Some(MODEL) {
+        fs::create_dir_all(&dir).ok()?;
+        // Publication is atomic within the model cache. Do not read a partially written model.
+        let staging = dir.join(format!("silero-{}.part", std::process::id()));
+        fs::write(&staging, MODEL).ok()?;
+        fs::rename(staging, &path).ok()?;
+    }
+    load_voice_detector(&path)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn load_voice_detector(path: &Path) -> Option<sherpa_onnx::VoiceActivityDetector> {
+    use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
+    VoiceActivityDetector::create(&VadModelConfig {
+        sample_rate: 16_000,
+        num_threads: 1,
+        silero_vad: SileroVadModelConfig {
+            model: Some(path.to_str()?.to_owned()),
+            threshold: 0.5,
+            min_speech_duration: 0.22,
+            min_silence_duration: 0.18,
+            window_size: 512,
+            max_speech_duration: 30.0,
+        },
+        ..Default::default()
+    }, 45.0)
+}
+
 fn sensevoice_paths() -> (PathBuf, PathBuf) {
     let dir = model_dir_for(LocalModelKind::SenseVoice);
     (

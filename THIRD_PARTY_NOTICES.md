@@ -5,6 +5,7 @@
 - 基础 Tauri/React 实现与 `src/voice/motion.js` 的 D 墨珠算法来自用户提供的本机 `vibevoice-windows` 项目。未在该项目发现单独许可声明；外部分发前需确认其授权。
 - `pinyin-pro`：zh-lx，MIT，负责本地拼音转换。其许可随 npm 包保留。
 - 随包界面字体：Noto Sans SC Sans2.004，字体元数据保留 Adobe 2014–2021 版权及 Reserved Font Name 'Source'，采用 [SIL Open Font License 1.1](public/fonts/OFL-NotoSansSC.txt)，保留 [版权信息](public/fonts/COPYRIGHT-NotoSansSC.txt)。资源从用户指定的本机 Type 项目同步，为 WOFF2 容器转换，原始字形与字体元数据未修改；来源、文件大小与 SHA-256 见 [字体清单](public/fonts/manifest.json)。安装包与便携包的打包配置均纳入许可和版权文件。
+- Silero VAD：Silero Team，采用 [MIT 许可](LICENSES/Silero-MIT.txt)。随程序内嵌的 `silero_vad.onnx` 来自 [sherpa-onnx 模型发布](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx)，SHA-256 `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6`。
 - WithType 是独立的 Windows 实现，未使用 Typefree 原版图标或官网素材；原作名称仅用于来源与许可归属。
 
 

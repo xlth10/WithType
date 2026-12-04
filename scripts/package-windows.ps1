@@ -43,7 +43,9 @@ Copy-Item -LiteralPath $loaderPath -Destination $loaderDestination -Force
 
 $noticeDestination = Join-Path $stagingPath 'THIRD_PARTY_NOTICES.md'
 $licenseDestination = Join-Path $stagingPath 'Typefree-GPL-3.0.txt'
-(Get-Content -LiteralPath (Join-Path $PSScriptRoot '../THIRD_PARTY_NOTICES.md') -Raw).Replace('LICENSES/Typefree-GPL-3.0.txt', 'Typefree-GPL-3.0.txt').Replace('public/fonts/OFL-NotoSansSC.txt', 'OFL-NotoSansSC.txt').Replace('public/fonts/COPYRIGHT-NotoSansSC.txt', 'COPYRIGHT-NotoSansSC.txt').Replace('public/fonts/manifest.json', 'font-manifest.json') | Set-Content -LiteralPath $noticeDestination -Encoding UTF8
+$sileroLicenseDestination = Join-Path $stagingPath 'Silero-MIT.txt'
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSES/Silero-MIT.txt') -Destination $sileroLicenseDestination -Force
+(Get-Content -LiteralPath (Join-Path $PSScriptRoot '../THIRD_PARTY_NOTICES.md') -Raw).Replace('LICENSES/Silero-MIT.txt', 'Silero-MIT.txt').Replace('LICENSES/Typefree-GPL-3.0.txt', 'Typefree-GPL-3.0.txt').Replace('public/fonts/OFL-NotoSansSC.txt', 'OFL-NotoSansSC.txt').Replace('public/fonts/COPYRIGHT-NotoSansSC.txt', 'COPYRIGHT-NotoSansSC.txt').Replace('public/fonts/manifest.json', 'font-manifest.json') | Set-Content -LiteralPath $noticeDestination -Encoding UTF8
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSES/Typefree-GPL-3.0.txt') -Destination $licenseDestination -Force
 $fontLicenseDestination = Join-Path $stagingPath 'OFL-NotoSansSC.txt'
 $fontCopyrightDestination = Join-Path $stagingPath 'COPYRIGHT-NotoSansSC.txt'
@@ -66,7 +68,8 @@ installer instead, or install the Evergreen Runtime from Microsoft:
 https://developer.microsoft.com/microsoft-edge/webview2/
 
 Settings and learned vocabulary use the Windows user profile, not this folder.
-This package does not bundle model weights or API credentials.
+Voice detection includes an offline Silero VAD model (Silero-MIT.txt).
+Speech recognition models and API credentials are configured separately.
 
 See THIRD_PARTY_NOTICES.md and Typefree-GPL-3.0.txt for source attribution and
 license terms. Noto font attribution is in OFL-NotoSansSC.txt and
@@ -82,7 +85,7 @@ $checksumPath = Join-Path $stagingPath 'SHA256SUMS.txt'
 } | Set-Content -LiteralPath $checksumPath -Encoding ASCII
 
 $archivePath = Join-Path $outputPath 'withtype-windows-x64-portable.zip'
-$members = @($exeDestination, $loaderDestination, $readmePath, $checksumPath, $noticeDestination, $licenseDestination, $fontLicenseDestination, $fontCopyrightDestination, $fontManifestDestination, $appearanceDestination)
+$members = @($exeDestination, $loaderDestination, $readmePath, $checksumPath, $noticeDestination, $licenseDestination, $sileroLicenseDestination, $fontLicenseDestination, $fontCopyrightDestination, $fontManifestDestination, $appearanceDestination)
 Compress-Archive -LiteralPath $members -DestinationPath $archivePath -Force
 
 # 打开压缩包并校验成员内容，避免仅凭文件存在就认为便携包完整。

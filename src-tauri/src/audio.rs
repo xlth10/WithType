@@ -172,6 +172,58 @@ fn asr_wav_bytes(samples: &[f32], apple: bool) -> Result<Vec<u8>, String> {
     wav_bytes(input)
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn padded_voice_span(length: usize, spans: impl IntoIterator<Item = (usize, usize)>) -> Option<std::ops::Range<usize>> {
+    let (mut first, mut last) = (length, 0);
+    for (start, end) in spans {
+        if start < end && start < length {
+            first = first.min(start);
+            last = last.max(end.min(length));
+        }
+    }
+    let padding = OUTPUT_RATE as usize * 12 / 100;
+    (first < last).then(|| first.saturating_sub(padding)..(last + padding).min(length))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn voice_range(detector: &sherpa_onnx::VoiceActivityDetector, samples: &[f32]) -> Option<std::ops::Range<usize>> {
+    detector.reset();
+    let mut spans = Vec::new();
+    // sherpa consumes complete windows. Pad the last window to catch a clipped final syllable.
+    let zeros = [0.0; 512];
+    for chunk in samples.chunks(512) {
+        if chunk.len() == 512 {
+            detector.accept_waveform(chunk);
+        } else {
+            let mut padded = zeros;
+            padded[..chunk.len()].copy_from_slice(chunk);
+            detector.accept_waveform(&padded);
+        }
+        while let Some(segment) = detector.front() {
+            if let (Ok(start), Ok(length)) = (usize::try_from(segment.start()), usize::try_from(segment.n())) {
+                spans.push((start, start.saturating_add(length)));
+            }
+            detector.pop();
+        }
+    }
+    detector.flush();
+    while let Some(segment) = detector.front() {
+        if let (Ok(start), Ok(length)) = (usize::try_from(segment.start()), usize::try_from(segment.n())) {
+            spans.push((start, start.saturating_add(length)));
+        }
+        detector.pop();
+    }
+    padded_voice_span(samples.len(), spans)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn gated_asr_wav(samples: &[f32], apple: bool, detector: Option<&sherpa_onnx::VoiceActivityDetector>) -> Result<Option<Vec<u8>>, String> {
+    if let Some(detector) = detector {
+        return voice_range(detector, samples).map(|span| wav_bytes(&samples[span])).transpose();
+    }
+    asr_wav_bytes(samples, apple).map(Some)
+}
+
 /// Choose a low-energy boundary after 3.5 seconds while preserving the last
 /// 1.5 seconds. Continuous speech has no eligible boundary.
 fn pause_end(samples: &[f32], committed: usize) -> Option<usize> {
@@ -300,7 +352,7 @@ fn recognition_end(samples: &[f32], start: usize, apple: bool, finishing: bool) 
 #[cfg(any(windows, target_os = "macos"))]
 mod platform {
     use super::{
-        asr_wav_bytes, finish_transcription, is_silent, join_transcripts,
+        finish_transcription, gated_asr_wav, is_silent, join_transcripts,
         recognizable_tail, recognition_end, Resampler, OUTPUT_RATE,
     };
     use cpal::{
@@ -781,7 +833,7 @@ mod platform {
     }
     struct AsrOutcome {
         end: usize,
-        result: Result<crate::TranscribeResponse, String>,
+        result: Result<Option<crate::TranscribeResponse>, String>,
     }
     #[derive(Default)]
     struct AsrProgress {
@@ -791,19 +843,24 @@ mod platform {
         failures: usize,
         last_error: Option<String>,
         asr_ms: u128,
+        voice_rejected: bool,
     }
     impl AsrProgress {
         fn receive(&mut self, outcome: AsrOutcome) {
             self.pending = false;
             match outcome.result {
-                Ok(response) if !response.text.trim().is_empty() => {
+                Ok(Some(response)) if !response.text.trim().is_empty() => {
                     self.committed = outcome.end;
                     self.partials.push(response.text);
                     self.failures = 0;
                     self.asr_ms += response.duration_ms;
                     self.last_error = None;
                 }
-                Ok(_) => {
+                Ok(None) => {
+                    self.committed = outcome.end;
+                    self.voice_rejected = true;
+                }
+                Ok(Some(_)) => {
                     self.failures += 1;
                     self.last_error = Some("ASR 返回空文字".into());
                 }
@@ -1009,14 +1066,16 @@ mod platform {
         let uploader_recognition_cancelled = recognition_cancelled.clone();
         let uploader_asr = asr.clone();
         let uploader = thread::spawn(move || {
+            let detector = crate::local_asr::voice_detector();
             while let Ok(job) = job_rx.recv() {
                 if uploader_cancelled.load(Ordering::Relaxed)
                     || uploader_recognition_cancelled.load(Ordering::Relaxed)
                 {
                     break;
                 }
-                let result = match asr_wav_bytes(&job.samples, uploader_asr.is_apple()) {
-                    Ok(wav) => {
+                let result = match gated_asr_wav(&job.samples, uploader_asr.is_apple(), detector.as_ref()) {
+                    Ok(None) => Ok(None),
+                    Ok(Some(wav)) => {
                         let mut result = Err("识别未执行".into());
                         for attempt in 0..2 {
                             if uploader_cancelled.load(Ordering::Relaxed)
@@ -1046,7 +1105,7 @@ mod platform {
                             }
                             thread::sleep(Duration::from_millis(350));
                         }
-                        result
+                        result.map(Some)
                     }
                     Err(error) => Err(error),
                 };
@@ -1252,7 +1311,9 @@ mod platform {
             let _ = uploader.join();
         }
         // Partial text is useful for recovery, but never claims complete success.
-        let completion = finish_transcription(&progress.partials, progress.last_error);
+        let error = progress.last_error.or_else(|| (progress.partials.is_empty() && progress.voice_rejected)
+            .then(|| "录音里没有采集到有效声音".into()));
+        let completion = finish_transcription(&progress.partials, error);
         Ok(CaptureResult {
             samples,
             transcript: completion.transcript,
@@ -1723,7 +1784,11 @@ mod platform {
             if cancelled.load(Ordering::Relaxed) {
                 return Err("录音已取消".into());
             }
-            let wav = asr_wav_bytes(&samples, asr.is_apple())?;
+            let apple = asr.is_apple();
+            let wav = tauri::async_runtime::spawn_blocking(move || {
+                let detector = crate::local_asr::voice_detector();
+                gated_asr_wav(&samples, apple, detector.as_ref())?.ok_or_else(|| "录音里没有采集到有效声音".to_string())
+            }).await.map_err(|error| format!("语音检测线程失败：{error}"))??;
             crate::transcribe_with_config(
                 wav,
                 "dictation.wav".into(),
@@ -2189,5 +2254,51 @@ mod tests {
             assert_eq!(kept, vec!["keep-1", "keep-2", "keep-3", "keep-4", "keep-5"]);
             assert_eq!(expired, vec!["overflow", "expired"]);
         }
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod vad_tests {
+    use super::*;
+
+    #[test]
+    fn voice_boundaries_keep_internal_pauses_and_are_clamped() {
+        assert_eq!(padded_voice_span(16_000, [(3_000, 6_000), (11_000, 18_000)]), Some(1080..16_000));
+        assert_eq!(padded_voice_span(16_000, [(17_000, 18_000), (3000, 3000)]), None);
+    }
+
+    #[test]
+    fn trims_outer_silence_without_dropping_a_short_utterance() {
+        // Local synthetic speech: macOS `say -v Samantha Hello`, resampled to mono 16 kHz.
+        let fixture = include_bytes!("../tests/fixtures/silero-short-speech.wav");
+        let (_, speech) = crate::local_asr::decode_wav_pcm_f32(fixture).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/silero_vad.onnx");
+        let detector = crate::local_asr::load_voice_detector(&path).unwrap();
+        let mut padded = vec![0.0; 16_000];
+        padded.extend_from_slice(&speech);
+        padded.resize(padded.len() + 16_000, 0.0);
+        let span = voice_range(&detector, &padded).expect("short speech remains detectable");
+        assert!(span.start > 8_000 && span.end < padded.len() - 8_000, "{span:?}");
+        let peak = speech.iter().map(|value| value.abs()).fold(0.0_f32, f32::max);
+        for (i, value) in speech.iter().enumerate() {
+            if value.abs() >= peak * 0.10 {
+                assert!(span.contains(&(16_000 + i)), "speech clipped at {i}: {span:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_vad_loads_and_filters_silence_and_keyboard_like_impulses() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/silero_vad.onnx");
+        let detector = crate::local_asr::load_voice_detector(&path).expect("bundled Silero model loads");
+        let mut samples = vec![0.0; 32_000];
+        assert!(gated_asr_wav(&samples, false, Some(&detector)).unwrap().is_none());
+        for start in [2_000, 6_000, 8_000, 20_000] {
+            for (index, sample) in samples[start..start + 80].iter_mut().enumerate() {
+                *sample = if index % 3 == 0 { 0.5 / ((index + 1) as f32).sqrt() } else { -0.1 / ((index + 1) as f32).sqrt() };
+            }
+        }
+        assert!(gated_asr_wav(&samples, false, Some(&detector)).unwrap().is_none());
+        assert!(gated_asr_wav(&samples, false, None).unwrap().is_some());
     }
 }

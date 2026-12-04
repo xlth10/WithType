@@ -77,6 +77,7 @@
     "resources": {
       "WebView2Loader.dll": "WebView2Loader.dll",
       "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "../LICENSES/Silero-MIT.txt": "LICENSES/Silero-MIT.txt",
       "../LICENSES/Typefree-GPL-3.0.txt": "LICENSES/Typefree-GPL-3.0.txt",
       "../public/fonts/OFL-NotoSansSC.txt": "LICENSES/OFL-NotoSansSC.txt",
       "../public/fonts/COPYRIGHT-NotoSansSC.txt": "LICENSES/COPYRIGHT-NotoSansSC.txt"

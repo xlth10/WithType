@@ -8,6 +8,7 @@
     "resources": [
       "../THIRD_PARTY_NOTICES.md",
       "../LICENSES/Typefree-GPL-3.0.txt",
+      "../LICENSES/Silero-MIT.txt",
       "../public/fonts/OFL-NotoSansSC.txt",
       "../public/fonts/COPYRIGHT-NotoSansSC.txt"
     ],

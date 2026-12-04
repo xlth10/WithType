@@ -80,7 +80,7 @@
     }
   ],
   "sourceSha256": {
-    "src/styles.css": "b7fb33a882e66e96ce88971e41dda9bd384b418030e703884c59d26a86d1206a",
+    "src/styles.css": "73bed33acf7fac480c26e608f20d67156c4002eac230c41f5ca838014afc0015",
     "src/ui/paper-theme.css": "5515e780d601f22420debf628c38d8470de3e5a865fe56701749680b199a5b5f",
     "src/main.jsx": "1fbff49d42a8a5672b33d00831107508c11e68e6c67919a7f6eb70ad44af6b15",
     "src/ui/AppEntrance.jsx": "20191687659d9d7a6a4c0e4ea6fd879ed4d759c6c6990a5d29e7118e433d42c6",
@@ -92,6 +92,6 @@
     "src/ui/welcome.js": "9e48c5da6de50d4845eeddd23943a0f88981ca9a8231ba2d84e5758f347a291b",
     "index.html": "75aca7fe1687c7d11c6ee7f3123e057b430e41ba66a5b238e20151c4d817114d",
     "src/voice/motion.js": "f6e207d8e91b128273d1678f5f75ea8bf3dd46e3d5a97ddf425281c2ba182ca1",
-    "src-tauri/tauri.conf.json": "b8a9a465ce1422b647092451b4f475e31f1fb3be93aa8c18a11203a3f8a97283"
+    "src-tauri/tauri.conf.json": "754bb408b841bd7f014e34d43d768d2a89d20ff5facfe1ebfb163448099dce9e"
   }
 }

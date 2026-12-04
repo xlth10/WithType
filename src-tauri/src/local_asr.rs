@@ -1,27 +1,70 @@
 use crate::TranscribeResponse;
+use bzip2::read::BzDecoder;
 use serde::Serialize;
-use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceModelConfig};
+use sherpa_onnx::{
+    OfflineFunASRNanoModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
+    OfflineSenseVoiceModelConfig,
+};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tar::Archive;
 use tauri::{AppHandle, Emitter};
 
-pub(crate) const MODEL_ID: &str = "sensevoice-small-int8";
-const MODEL_FILE: &str = "model.int8.onnx";
-const TOKENS_FILE: &str = "tokens.txt";
-const MIN_MODEL_BYTES: u64 = 150_000_000;
-const MIN_TOKENS_BYTES: u64 = 100_000;
-const EXPECTED_TOTAL_BYTES: u64 = 239_549_735;
+pub(crate) const MODEL_SENSEVOICE: &str = "sensevoice-small-int8";
+pub(crate) const MODEL_FUNASR_NANO: &str = "funasr-nano-int8";
 const IDLE_UNLOAD_SECS: u64 = 600;
 
-const MIRRORS: &[&str] = &[
+const SENSEVOICE_MODEL_FILE: &str = "model.int8.onnx";
+const SENSEVOICE_TOKENS_FILE: &str = "tokens.txt";
+const SENSEVOICE_MIN_MODEL_BYTES: u64 = 150_000_000;
+const SENSEVOICE_MIN_TOKENS_BYTES: u64 = 100_000;
+const SENSEVOICE_EXPECTED_BYTES: u64 = 239_549_735;
+const SENSEVOICE_MIRRORS: &[&str] = &[
     "https://modelscope.cn/models/mariolux/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/master",
     "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main",
     "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main",
 ];
+
+const FUNASR_ARCHIVE_NAME: &str = "sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2";
+const FUNASR_EXPECTED_BYTES: u64 = 750_000_000;
+const FUNASR_MIRRORS: &[&str] = &[
+    "https://modelscope.cn/models/csukuangfj/asr-models/resolve/master/sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2",
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum LocalModelKind {
+    SenseVoice,
+    FunAsrNano,
+}
+
+impl LocalModelKind {
+    pub(crate) fn from_id(id: Option<&str>) -> Self {
+        match id.unwrap_or("").trim() {
+            MODEL_FUNASR_NANO => Self::FunAsrNano,
+            _ => Self::SenseVoice,
+        }
+    }
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::SenseVoice => MODEL_SENSEVOICE,
+            Self::FunAsrNano => MODEL_FUNASR_NANO,
+        }
+    }
+
+    pub(crate) fn expected_bytes(self) -> u64 {
+        match self {
+            Self::SenseVoice => SENSEVOICE_EXPECTED_BYTES,
+            Self::FunAsrNano => FUNASR_EXPECTED_BYTES,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,13 +84,16 @@ pub(crate) struct LocalAsrStatus {
 
 struct CachedRecognizer {
     recognizer: Arc<OfflineRecognizer>,
+    model: LocalModelKind,
     language: String,
+    hotwords_key: String,
     last_used: Instant,
 }
 
 #[derive(Default)]
 struct DownloadState {
     downloading: bool,
+    extracting: bool,
     downloaded_bytes: u64,
     total_bytes: u64,
     error: Option<String>,
@@ -56,7 +102,7 @@ struct DownloadState {
 
 static MODELS_ROOT: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static RECOGNIZER_CACHE: OnceLock<Mutex<Option<CachedRecognizer>>> = OnceLock::new();
-static DOWNLOAD_STATE: OnceLock<Mutex<DownloadState>> = OnceLock::new();
+static DOWNLOAD_STATES: OnceLock<Mutex<HashMap<LocalModelKind, DownloadState>>> = OnceLock::new();
 static SWEEPER_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn models_root_cell() -> &'static Mutex<Option<PathBuf>> {
@@ -67,8 +113,8 @@ fn recognizer_cache() -> &'static Mutex<Option<CachedRecognizer>> {
     RECOGNIZER_CACHE.get_or_init(|| Mutex::new(None))
 }
 
-fn download_state() -> &'static Mutex<DownloadState> {
-    DOWNLOAD_STATE.get_or_init(|| Mutex::new(DownloadState::default()))
+fn download_states() -> &'static Mutex<HashMap<LocalModelKind, DownloadState>> {
+    DOWNLOAD_STATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub(crate) fn init_models_root(path: PathBuf) {
@@ -101,33 +147,68 @@ fn default_models_root() -> PathBuf {
     std::env::temp_dir().join("withtype-models")
 }
 
-pub(crate) fn model_dir() -> PathBuf {
+pub(crate) fn model_dir_for(kind: LocalModelKind) -> PathBuf {
     let root = models_root_cell()
         .lock()
         .ok()
         .and_then(|guard| guard.clone())
         .unwrap_or_else(default_models_root);
-    root.join(MODEL_ID)
+    root.join(kind.id())
 }
 
-fn model_paths() -> (PathBuf, PathBuf) {
-    let dir = model_dir();
-    (dir.join(MODEL_FILE), dir.join(TOKENS_FILE))
+fn sensevoice_paths() -> (PathBuf, PathBuf) {
+    let dir = model_dir_for(LocalModelKind::SenseVoice);
+    (
+        dir.join(SENSEVOICE_MODEL_FILE),
+        dir.join(SENSEVOICE_TOKENS_FILE),
+    )
 }
 
-fn installed_size_bytes() -> Option<u64> {
-    let (model_path, tokens_path) = model_paths();
-    let model_meta = fs::metadata(&model_path).ok()?;
-    let tokens_meta = fs::metadata(&tokens_path).ok()?;
-    if model_meta.len() >= MIN_MODEL_BYTES && tokens_meta.len() >= MIN_TOKENS_BYTES {
-        Some(model_meta.len() + tokens_meta.len())
-    } else {
-        None
+fn funasr_paths() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let dir = model_dir_for(LocalModelKind::FunAsrNano);
+    (
+        dir.join("encoder_adaptor.int8.onnx"),
+        dir.join("llm.int8.onnx"),
+        dir.join("embedding.int8.onnx"),
+        dir.join("Qwen3-0.6B"),
+    )
+}
+
+fn installed_size_bytes(kind: LocalModelKind) -> Option<u64> {
+    match kind {
+        LocalModelKind::SenseVoice => {
+            let (model_path, tokens_path) = sensevoice_paths();
+            let model_meta = fs::metadata(&model_path).ok()?;
+            let tokens_meta = fs::metadata(&tokens_path).ok()?;
+            if model_meta.len() >= SENSEVOICE_MIN_MODEL_BYTES
+                && tokens_meta.len() >= SENSEVOICE_MIN_TOKENS_BYTES
+            {
+                Some(model_meta.len() + tokens_meta.len())
+            } else {
+                None
+            }
+        }
+        LocalModelKind::FunAsrNano => {
+            let (enc, llm, emb, tok_dir) = funasr_paths();
+            let enc_meta = fs::metadata(&enc).ok()?;
+            let llm_meta = fs::metadata(&llm).ok()?;
+            let emb_meta = fs::metadata(&emb).ok()?;
+            let tok_json = fs::metadata(tok_dir.join("tokenizer.json")).ok()?;
+            if enc_meta.len() >= 100_000_000
+                && llm_meta.len() >= 300_000_000
+                && emb_meta.len() >= 50_000_000
+                && tok_json.len() >= 1_000_000
+            {
+                Some(enc_meta.len() + llm_meta.len() + emb_meta.len() + tok_json.len())
+            } else {
+                None
+            }
+        }
     }
 }
 
-pub(crate) fn is_installed() -> bool {
-    installed_size_bytes().is_some()
+pub(crate) fn is_installed(kind: LocalModelKind) -> bool {
+    installed_size_bytes(kind).is_some()
 }
 
 pub(crate) fn normalize_language(locale: &str) -> String {
@@ -153,34 +234,79 @@ pub(crate) fn normalize_language(locale: &str) -> String {
     "auto".into()
 }
 
-pub(crate) fn status_snapshot() -> LocalAsrStatus {
-    let size = installed_size_bytes();
+fn funasr_language_hint(normalized: &str) -> Option<String> {
+    match normalized {
+        "zh" => Some("中文".into()),
+        "en" => Some("英文".into()),
+        "ja" => Some("日文".into()),
+        _ => None,
+    }
+}
+
+pub(crate) fn format_funasr_hotwords(words: &[String]) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut terms = Vec::new();
+    let mut total = 0usize;
+    for raw in words {
+        let word = raw.trim().replace(',', " ");
+        if word.is_empty() || word.chars().count() > 40 {
+            continue;
+        }
+        if !seen.insert(word.to_ascii_lowercase()) {
+            continue;
+        }
+        let sep = if terms.is_empty() { 0 } else { 1 };
+        if terms.len() >= 40 || total + sep + word.len() > 400 {
+            break;
+        }
+        total += sep + word.len();
+        terms.push(word);
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(","))
+    }
+}
+
+pub(crate) fn status_snapshot(kind: LocalModelKind) -> LocalAsrStatus {
+    let size = installed_size_bytes(kind);
     let installed = size.is_some();
     let loaded = recognizer_cache()
         .lock()
-        .map(|guard| guard.is_some())
+        .map(|guard| guard.as_ref().is_some_and(|c| c.model == kind))
         .unwrap_or(false);
-    let (downloading, downloaded_bytes, total_bytes, error) = download_state()
+    let (downloading, extracting, downloaded_bytes, total_bytes, error) = download_states()
         .lock()
         .map(|guard| {
-            (
-                guard.downloading,
-                guard.downloaded_bytes,
-                guard.total_bytes,
-                guard.error.clone(),
-            )
+            guard
+                .get(&kind)
+                .map(|s| {
+                    (
+                        s.downloading,
+                        s.extracting,
+                        s.downloaded_bytes,
+                        s.total_bytes,
+                        s.error.clone(),
+                    )
+                })
+                .unwrap_or((false, false, 0, 0, None))
         })
-        .unwrap_or((false, 0, 0, None));
+        .unwrap_or((false, false, 0, 0, None));
 
     let progress = if installed {
         1.0
+    } else if extracting {
+        0.98
     } else if downloading && total_bytes > 0 {
-        (downloaded_bytes as f64 / total_bytes as f64).clamp(0.0, 0.999) as f32
+        (downloaded_bytes as f64 / total_bytes as f64).clamp(0.0, 0.96) as f32
     } else {
         0.0
     };
 
-    let stage = if downloading {
+    let stage = if extracting {
+        "extracting"
+    } else if downloading {
         "downloading"
     } else if installed {
         "ready"
@@ -191,10 +317,10 @@ pub(crate) fn status_snapshot() -> LocalAsrStatus {
     };
 
     LocalAsrStatus {
-        model_id: MODEL_ID.into(),
+        model_id: kind.id().into(),
         installed,
         loaded,
-        downloading,
+        downloading: downloading || extracting,
         progress,
         downloaded_bytes: if installed {
             size.unwrap_or(0)
@@ -206,10 +332,10 @@ pub(crate) fn status_snapshot() -> LocalAsrStatus {
         } else if total_bytes > 0 {
             total_bytes
         } else {
-            EXPECTED_TOTAL_BYTES
+            kind.expected_bytes()
         },
         stage: stage.into(),
-        model_dir: model_dir().to_string_lossy().into_owned(),
+        model_dir: model_dir_for(kind).to_string_lossy().into_owned(),
         size_bytes: size.unwrap_or(0),
         error,
     }
@@ -231,83 +357,166 @@ fn ensure_idle_sweeper() {
     });
 }
 
-fn build_recognizer(language: &str) -> Result<OfflineRecognizer, String> {
-    let (model_path, tokens_path) = model_paths();
-    if !model_path.exists() || !tokens_path.exists() {
-        return Err("本地 SenseVoice 模型尚未下载，请先在「语音与模型」中下载".into());
-    }
+fn build_recognizer(
+    kind: LocalModelKind,
+    language: &str,
+    hotwords: Option<&str>,
+) -> Result<OfflineRecognizer, String> {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 4) as i32)
         .unwrap_or(4);
 
     let mut config = OfflineRecognizerConfig::default();
-    config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
-        model: Some(model_path.to_string_lossy().into_owned()),
-        language: Some(language.to_string()),
-        use_itn: true,
-    };
-    config.model_config.tokens = Some(tokens_path.to_string_lossy().into_owned());
     config.model_config.num_threads = threads;
     config.model_config.provider = Some("cpu".into());
     config.model_config.debug = false;
 
-    OfflineRecognizer::create(&config)
-        .ok_or_else(|| "无法加载本地 SenseVoice 模型，文件可能已损坏，请重新下载".into())
+    match kind {
+        LocalModelKind::SenseVoice => {
+            let (model_path, tokens_path) = sensevoice_paths();
+            if !model_path.exists() || !tokens_path.exists() {
+                return Err("本地 SenseVoice 模型尚未下载，请先在「语音与模型」中下载".into());
+            }
+            config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
+                model: Some(model_path.to_string_lossy().into_owned()),
+                language: Some(language.to_string()),
+                use_itn: true,
+            };
+            config.model_config.tokens = Some(tokens_path.to_string_lossy().into_owned());
+        }
+        LocalModelKind::FunAsrNano => {
+            let (enc, llm, emb, tok_dir) = funasr_paths();
+            if !enc.exists() || !llm.exists() || !emb.exists() || !tok_dir.exists() {
+                return Err(
+                    "本地 FunASR-Nano 中英增强模型尚未下载，请先在「语音与模型」中下载".into(),
+                );
+            }
+            config.model_config.funasr_nano = OfflineFunASRNanoModelConfig {
+                encoder_adaptor: Some(enc.to_string_lossy().into_owned()),
+                llm: Some(llm.to_string_lossy().into_owned()),
+                embedding: Some(emb.to_string_lossy().into_owned()),
+                tokenizer: Some(tok_dir.to_string_lossy().into_owned()),
+                system_prompt: None,
+                user_prompt: None,
+                max_new_tokens: 512,
+                temperature: 1e-6,
+                top_p: 0.8,
+                seed: 42,
+                language: funasr_language_hint(language),
+                itn: 1,
+                hotwords: hotwords
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string()),
+            };
+        }
+    }
+
+    OfflineRecognizer::create(&config).ok_or_else(|| {
+        format!(
+            "无法加载本地模型 {}，文件可能已损坏，请重新下载",
+            kind.id()
+        )
+    })
 }
 
-fn get_or_load_recognizer(language: &str) -> Result<Arc<OfflineRecognizer>, String> {
+fn get_or_load_recognizer(
+    kind: LocalModelKind,
+    language: &str,
+    hotwords: Option<&str>,
+) -> Result<Arc<OfflineRecognizer>, String> {
     let normalized = normalize_language(language);
+    let hotwords_key = match kind {
+        LocalModelKind::FunAsrNano => hotwords.unwrap_or("").to_string(),
+        LocalModelKind::SenseVoice => String::new(),
+    };
+
     if let Ok(mut guard) = recognizer_cache().lock() {
         if let Some(cached) = guard.as_mut() {
-            if cached.language == normalized {
+            if cached.model == kind
+                && cached.language == normalized
+                && cached.hotwords_key == hotwords_key
+            {
                 cached.last_used = Instant::now();
                 return Ok(cached.recognizer.clone());
             }
         }
     }
 
-    let recognizer = Arc::new(build_recognizer(&normalized)?);
+    let hw = if hotwords_key.is_empty() {
+        None
+    } else {
+        Some(hotwords_key.as_str())
+    };
+    let recognizer = Arc::new(build_recognizer(kind, &normalized, hw)?);
     ensure_idle_sweeper();
     if let Ok(mut guard) = recognizer_cache().lock() {
         *guard = Some(CachedRecognizer {
             recognizer: recognizer.clone(),
+            model: kind,
             language: normalized,
+            hotwords_key,
             last_used: Instant::now(),
         });
     }
     Ok(recognizer)
 }
 
-pub(crate) fn unload_recognizer() {
+pub(crate) fn unload_recognizer(kind: Option<LocalModelKind>) {
     if let Ok(mut guard) = recognizer_cache().lock() {
-        *guard = None;
+        if let Some(target) = kind {
+            if guard.as_ref().is_some_and(|c| c.model == target) {
+                *guard = None;
+            }
+        } else {
+            *guard = None;
+        }
     }
 }
 
-pub(crate) async fn prepare(locale: &str) -> Result<(), String> {
-    if !is_installed() {
-        return Err("本地 SenseVoice 模型尚未下载，请先在「设置 → 语音与模型」中下载（约 228 MB）".into());
+pub(crate) async fn prepare(model_id: &str, locale: &str, hot_words: &[String]) -> Result<(), String> {
+    let kind = LocalModelKind::from_id(Some(model_id));
+    if !is_installed(kind) {
+        return Err(match kind {
+            LocalModelKind::FunAsrNano => {
+                "本地 FunASR-Nano 中英增强模型尚未下载，请先在「设置 → 语音与模型」中下载（约 715 MB）"
+                    .into()
+            }
+            LocalModelKind::SenseVoice => {
+                "本地 SenseVoice 模型尚未下载，请先在「设置 → 语音与模型」中下载（约 228 MB）"
+                    .into()
+            }
+        });
     }
     let lang = normalize_language(locale);
+    let hotwords = match kind {
+        LocalModelKind::FunAsrNano => format_funasr_hotwords(hot_words),
+        LocalModelKind::SenseVoice => None,
+    };
+    let hw_key = hotwords.clone().unwrap_or_default();
     let already_loaded = recognizer_cache()
         .lock()
-        .map(|guard| guard.as_ref().is_some_and(|c| c.language == lang))
+        .map(|guard| {
+            guard
+                .as_ref()
+                .is_some_and(|c| c.model == kind && c.language == lang && c.hotwords_key == hw_key)
+        })
         .unwrap_or(false);
     if !already_loaded {
         tokio::task::spawn_blocking(move || {
-            let _ = get_or_load_recognizer(&lang);
+            let _ = get_or_load_recognizer(kind, &lang, hotwords.as_deref());
         });
     }
     Ok(())
 }
 
-pub(crate) async fn verify_ready(locale: &str) -> Result<(), String> {
-    if !is_installed() {
-        return Err("本地 SenseVoice 模型尚未下载，请先点击「下载模型」".into());
+pub(crate) async fn verify_ready(model_id: &str, locale: &str) -> Result<(), String> {
+    let kind = LocalModelKind::from_id(Some(model_id));
+    if !is_installed(kind) {
+        return Err("所选本地模型尚未下载，请先点击「下载本地模型」".into());
     }
     let lang = normalize_language(locale);
     tokio::task::spawn_blocking(move || {
-        let recognizer = get_or_load_recognizer(&lang)?;
+        let recognizer = get_or_load_recognizer(kind, &lang, None)?;
         let stream = recognizer.create_stream();
         let silence = vec![0.0f32; 8000];
         stream.accept_waveform(16_000, &silence);
@@ -424,7 +633,9 @@ pub(crate) fn strip_sensevoice_tags(raw: &str) -> String {
 
 pub(crate) async fn transcribe(
     audio: Vec<u8>,
+    model_id: String,
     locale: String,
+    hot_words: &[String],
     cancelled: Option<Arc<AtomicBool>>,
 ) -> Result<TranscribeResponse, String> {
     if cancelled
@@ -433,12 +644,17 @@ pub(crate) async fn transcribe(
     {
         return Err("录音已取消".into());
     }
-    if !is_installed() {
-        return Err("本地 SenseVoice 模型尚未下载，请先在「设置 → 语音与模型」中下载".into());
+    let kind = LocalModelKind::from_id(Some(&model_id));
+    if !is_installed(kind) {
+        return Err("所选本地模型尚未下载，请先在「设置 → 语音与模型」中下载".into());
     }
 
     let started = Instant::now();
     let lang = normalize_language(&locale);
+    let hotwords = match kind {
+        LocalModelKind::FunAsrNano => format_funasr_hotwords(hot_words),
+        LocalModelKind::SenseVoice => None,
+    };
     let cancel_for_worker = cancelled.clone();
     let text = tokio::task::spawn_blocking(move || -> Result<String, String> {
         if cancel_for_worker
@@ -451,7 +667,7 @@ pub(crate) async fn transcribe(
         if samples.is_empty() {
             return Ok(String::new());
         }
-        let recognizer = get_or_load_recognizer(&lang)?;
+        let recognizer = get_or_load_recognizer(kind, &lang, hotwords.as_deref())?;
         if cancel_for_worker
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
@@ -463,7 +679,7 @@ pub(crate) async fn transcribe(
         recognizer.decode(&stream);
         let result = stream
             .get_result()
-            .ok_or_else(|| "本地 SenseVoice 识别未返回结果".to_string())?;
+            .ok_or_else(|| "本地模型识别未返回结果".to_string())?;
         Ok(strip_sensevoice_tags(&result.text))
     })
     .await
@@ -482,44 +698,47 @@ pub(crate) async fn transcribe(
     })
 }
 
-fn emit_progress(app: &AppHandle) {
-    let _ = app.emit("local-asr-progress", status_snapshot());
+fn emit_progress(app: &AppHandle, kind: LocalModelKind) {
+    let _ = app.emit("local-asr-progress", status_snapshot(kind));
 }
 
-async fn download_file_with_fallback(
+async fn download_url_list_to_file(
     client: &reqwest::Client,
-    filename: &str,
+    kind: LocalModelKind,
+    urls: &[String],
     dest: &Path,
     min_bytes: u64,
     base_downloaded: u64,
+    update_total: bool,
     cancel: &Arc<AtomicBool>,
     app: &AppHandle,
 ) -> Result<u64, String> {
     let part_path = dest.with_extension("part");
     let mut last_err = String::new();
 
-    for mirror in MIRRORS {
+    for url in urls {
         if cancel.load(Ordering::Relaxed) {
             let _ = fs::remove_file(&part_path);
             return Err("已取消下载".into());
         }
-        let url = format!("{mirror}/{filename}");
-        let response = match client.get(&url).send().await {
+        let response = match client.get(url).send().await {
             Ok(resp) if resp.status().is_success() => resp,
             Ok(resp) => {
-                last_err = format!("{mirror} 返回 HTTP {}", resp.status());
+                last_err = format!("镜像返回 HTTP {}", resp.status());
                 continue;
             }
             Err(err) => {
-                last_err = format!("连接 {mirror} 失败：{err}");
+                last_err = format!("连接镜像失败：{err}");
                 continue;
             }
         };
 
         let content_len = response.content_length().unwrap_or(0);
-        if content_len > 0 && filename == MODEL_FILE {
-            if let Ok(mut guard) = download_state().lock() {
-                guard.total_bytes = base_downloaded + content_len;
+        if content_len > 0 && update_total {
+            if let Ok(mut guard) = download_states().lock() {
+                if let Some(st) = guard.get_mut(&kind) {
+                    st.total_bytes = base_downloaded + content_len;
+                }
             }
         }
 
@@ -547,11 +766,13 @@ async fn download_file_with_fallback(
                         break;
                     }
                     written += chunk.len() as u64;
-                    if let Ok(mut guard) = download_state().lock() {
-                        guard.downloaded_bytes = base_downloaded + written;
+                    if let Ok(mut guard) = download_states().lock() {
+                        if let Some(st) = guard.get_mut(&kind) {
+                            st.downloaded_bytes = base_downloaded + written;
+                        }
                     }
                     if last_emit.elapsed() >= Duration::from_millis(120) {
-                        emit_progress(app);
+                        emit_progress(app, kind);
                         last_emit = Instant::now();
                     }
                 }
@@ -571,89 +792,138 @@ async fn download_file_with_fallback(
         }
         if written < min_bytes {
             let _ = fs::remove_file(&part_path);
-            last_err = format!("下载文件 {filename} 不完整（{written} 字节）");
+            last_err = format!("下载文件不完整（{written} 字节）");
             continue;
         }
         if let Err(err) = fs::rename(&part_path, dest) {
             let _ = fs::remove_file(&part_path);
             return Err(format!("保存模型文件失败：{err}"));
         }
-        emit_progress(app);
+        emit_progress(app, kind);
         return Ok(written);
     }
 
     Err(if last_err.is_empty() {
-        format!("下载 {filename} 失败，所有镜像源均不可用")
+        "下载模型失败，所有镜像源均不可用".into()
     } else {
         last_err
     })
 }
 
-#[tauri::command]
-pub(crate) fn local_asr_status() -> LocalAsrStatus {
-    status_snapshot()
-}
+fn extract_tar_bz2_strip_top(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let file = fs::File::open(archive_path).map_err(|e| format!("无法打开模型压缩包：{e}"))?;
+    let decoder = BzDecoder::new(file);
+    let mut archive = Archive::new(decoder);
+    fs::create_dir_all(dest_dir).map_err(|e| format!("无法创建模型目录：{e}"))?;
 
-#[tauri::command]
-pub(crate) fn cancel_local_asr_download() -> Result<(), String> {
-    if let Ok(guard) = download_state().lock() {
-        if let Some(flag) = guard.cancel_flag.as_ref() {
-            flag.store(true, Ordering::Relaxed);
+    for entry in archive
+        .entries()
+        .map_err(|e| format!("读取压缩包内容失败：{e}"))?
+    {
+        let mut entry = entry.map_err(|e| format!("解析压缩包条目失败：{e}"))?;
+        let raw_path = entry
+            .path()
+            .map_err(|e| format!("读取压缩包路径失败：{e}"))?
+            .into_owned();
+        let mut components = raw_path.components();
+        // Strip top-level directory inside tar (e.g. sherpa-onnx-funasr-nano-int8-2025-12-30/)
+        components.next();
+        let rel: PathBuf = components
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .collect();
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let target = dest_dir.join(&rel);
+        if entry.header().entry_type().is_dir() {
+            fs::create_dir_all(&target).map_err(|e| format!("创建目录失败：{e}"))?;
+        } else if entry.header().entry_type().is_file() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+            }
+            entry
+                .unpack(&target)
+                .map_err(|e| format!("解压模型文件失败：{e}"))?;
         }
     }
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) fn delete_local_asr_model() -> Result<LocalAsrStatus, String> {
-    if let Ok(guard) = download_state().lock() {
-        if guard.downloading {
-            return Err("模型正在下载中，请先取消下载".into());
-        }
-    }
-    unload_recognizer();
-    let dir = model_dir();
-    if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|err| format!("删除本地模型失败：{err}"))?;
-    }
-    if let Ok(mut guard) = download_state().lock() {
-        guard.downloaded_bytes = 0;
-        guard.total_bytes = 0;
-        guard.error = None;
-    }
-    Ok(status_snapshot())
+pub(crate) fn local_asr_status(model_id: Option<String>) -> LocalAsrStatus {
+    status_snapshot(LocalModelKind::from_id(model_id.as_deref()))
 }
 
 #[tauri::command]
-pub(crate) async fn download_local_asr_model(app: AppHandle) -> Result<LocalAsrStatus, String> {
-    if is_installed() {
-        return Ok(status_snapshot());
+pub(crate) fn cancel_local_asr_download(model_id: Option<String>) -> Result<(), String> {
+    let kind = LocalModelKind::from_id(model_id.as_deref());
+    if let Ok(guard) = download_states().lock() {
+        if let Some(st) = guard.get(&kind) {
+            if let Some(flag) = st.cancel_flag.as_ref() {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn delete_local_asr_model(model_id: Option<String>) -> Result<LocalAsrStatus, String> {
+    let kind = LocalModelKind::from_id(model_id.as_deref());
+    if let Ok(guard) = download_states().lock() {
+        if guard.get(&kind).is_some_and(|s| s.downloading || s.extracting) {
+            return Err("模型正在下载或解压中，请先取消".into());
+        }
+    }
+    unload_recognizer(Some(kind));
+    let dir = model_dir_for(kind);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|err| format!("删除本地模型失败：{err}"))?;
+    }
+    if let Ok(mut guard) = download_states().lock() {
+        guard.remove(&kind);
+    }
+    Ok(status_snapshot(kind))
+}
+
+#[tauri::command]
+pub(crate) async fn download_local_asr_model(
+    app: AppHandle,
+    model_id: Option<String>,
+) -> Result<LocalAsrStatus, String> {
+    let kind = LocalModelKind::from_id(model_id.as_deref());
+    if is_installed(kind) {
+        return Ok(status_snapshot(kind));
     }
 
     let cancel = Arc::new(AtomicBool::new(false));
     {
-        let mut guard = download_state()
+        let mut guard = download_states()
             .lock()
             .map_err(|_| "下载状态锁异常".to_string())?;
-        if guard.downloading {
+        let entry = guard.entry(kind).or_default();
+        if entry.downloading || entry.extracting {
             return Err("本地模型正在下载中".into());
         }
-        guard.downloading = true;
-        guard.downloaded_bytes = 0;
-        guard.total_bytes = EXPECTED_TOTAL_BYTES;
-        guard.error = None;
-        guard.cancel_flag = Some(cancel.clone());
+        entry.downloading = true;
+        entry.extracting = false;
+        entry.downloaded_bytes = 0;
+        entry.total_bytes = kind.expected_bytes();
+        entry.error = None;
+        entry.cancel_flag = Some(cancel.clone());
     }
-    emit_progress(&app);
+    emit_progress(&app, kind);
 
-    let dir = model_dir();
+    let dir = model_dir_for(kind);
     if let Err(err) = fs::create_dir_all(&dir) {
-        if let Ok(mut guard) = download_state().lock() {
-            guard.downloading = false;
-            guard.cancel_flag = None;
-            guard.error = Some(format!("无法创建模型目录：{err}"));
+        if let Ok(mut guard) = download_states().lock() {
+            if let Some(st) = guard.get_mut(&kind) {
+                st.downloading = false;
+                st.cancel_flag = None;
+                st.error = Some(format!("无法创建模型目录：{err}"));
+            }
         }
-        emit_progress(&app);
+        emit_progress(&app, kind);
         return Err(format!("无法创建模型目录：{err}"));
     }
 
@@ -662,52 +932,105 @@ pub(crate) async fn download_local_asr_model(app: AppHandle) -> Result<LocalAsrS
         .build()
         .map_err(|err| format!("创建下载客户端失败：{err}"))?;
 
-    let (model_path, tokens_path) = model_paths();
-    let result = async {
-        let tokens_bytes = download_file_with_fallback(
-            &client,
-            TOKENS_FILE,
-            &tokens_path,
-            MIN_TOKENS_BYTES,
-            0,
-            &cancel,
-            &app,
-        )
-        .await?;
-        let _model_bytes = download_file_with_fallback(
-            &client,
-            MODEL_FILE,
-            &model_path,
-            MIN_MODEL_BYTES,
-            tokens_bytes,
-            &cancel,
-            &app,
-        )
-        .await?;
-        Ok::<(), String>(())
-    }
-    .await;
-
-    if let Ok(mut guard) = download_state().lock() {
-        guard.downloading = false;
-        guard.cancel_flag = None;
-        match &result {
-            Ok(()) => {
-                guard.error = None;
+    let result = match kind {
+        LocalModelKind::SenseVoice => async {
+            let (model_path, tokens_path) = sensevoice_paths();
+            let token_urls: Vec<String> = SENSEVOICE_MIRRORS
+                .iter()
+                .map(|m| format!("{m}/{SENSEVOICE_TOKENS_FILE}"))
+                .collect();
+            let model_urls: Vec<String> = SENSEVOICE_MIRRORS
+                .iter()
+                .map(|m| format!("{m}/{SENSEVOICE_MODEL_FILE}"))
+                .collect();
+            let tokens_bytes = download_url_list_to_file(
+                &client,
+                kind,
+                &token_urls,
+                &tokens_path,
+                SENSEVOICE_MIN_TOKENS_BYTES,
+                0,
+                false,
+                &cancel,
+                &app,
+            )
+            .await?;
+            let _model_bytes = download_url_list_to_file(
+                &client,
+                kind,
+                &model_urls,
+                &model_path,
+                SENSEVOICE_MIN_MODEL_BYTES,
+                tokens_bytes,
+                true,
+                &cancel,
+                &app,
+            )
+            .await?;
+            Ok::<(), String>(())
+        }
+        .await,
+        LocalModelKind::FunAsrNano => async {
+            let archive_path = dir.join(FUNASR_ARCHIVE_NAME);
+            let urls: Vec<String> = FUNASR_MIRRORS.iter().map(|s| (*s).to_string()).collect();
+            download_url_list_to_file(
+                &client,
+                kind,
+                &urls,
+                &archive_path,
+                500_000_000,
+                0,
+                true,
+                &cancel,
+                &app,
+            )
+            .await?;
+            if let Ok(mut guard) = download_states().lock() {
+                if let Some(st) = guard.get_mut(&kind) {
+                    st.extracting = true;
+                }
             }
-            Err(err) => {
-                guard.error = if err == "已取消下载" {
-                    None
-                } else {
-                    Some(err.clone())
-                };
+            emit_progress(&app, kind);
+
+            let archive_clone = archive_path.clone();
+            let dir_clone = dir.clone();
+            let extract_res = tokio::task::spawn_blocking(move || {
+                let res = extract_tar_bz2_strip_top(&archive_clone, &dir_clone);
+                let _ = fs::remove_file(&archive_clone);
+                res
+            })
+            .await
+            .map_err(|e| format!("解压线程异常：{e}"))?;
+            extract_res?;
+            if !is_installed(kind) {
+                return Err("模型解压后缺少必要文件，请重试".into());
+            }
+            Ok::<(), String>(())
+        }
+        .await,
+    };
+
+    if let Ok(mut guard) = download_states().lock() {
+        if let Some(st) = guard.get_mut(&kind) {
+            st.downloading = false;
+            st.extracting = false;
+            st.cancel_flag = None;
+            match &result {
+                Ok(()) => st.error = None,
+                Err(err) => {
+                    st.error = if err == "已取消下载" {
+                        None
+                    } else {
+                        Some(err.clone())
+                    };
+                }
             }
         }
     }
-    emit_progress(&app);
+    emit_progress(&app, kind);
 
     match result {
-        Ok(()) => Ok(status_snapshot()),
+        Ok(()) => Ok(status_snapshot(kind)),
         Err(err) => Err(err),
     }
 }
@@ -731,6 +1054,21 @@ mod tests {
     }
 
     #[test]
+    fn formats_funasr_hotwords_cleanly() {
+        let words = vec![
+            "WithType".into(),
+            "withtype".into(),
+            "DeepSeek".into(),
+            "Fast,API".into(),
+            "".into(),
+        ];
+        assert_eq!(
+            format_funasr_hotwords(&words),
+            Some("WithType,DeepSeek,Fast API".into())
+        );
+    }
+
+    #[test]
     fn strips_sensevoice_metadata_tags() {
         assert_eq!(
             strip_sensevoice_tags("<|zh|><|NEUTRAL|><|Speech|><|withitn|>你好，测试一下。"),
@@ -749,12 +1087,12 @@ mod tests {
         wav.extend_from_slice(b"WAVE");
         wav.extend_from_slice(b"fmt ");
         wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
-        wav.extend_from_slice(&16000u32.to_le_bytes()); // sample rate
-        wav.extend_from_slice(&32000u32.to_le_bytes()); // byte rate
-        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
-        wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&16000u32.to_le_bytes());
+        wav.extend_from_slice(&32000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&data_len.to_le_bytes());
         for s in samples {

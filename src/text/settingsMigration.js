@@ -3,8 +3,10 @@ import { normalizeWelcomeText } from "../ui/welcome.js";
 import {
   DEFAULT_APPLE_SPEECH_LOCALE,
   DEFAULT_LOCAL_ASR_LANGUAGE,
+  DEFAULT_LOCAL_ASR_MODEL,
   normalizeAppleSpeechLocale,
   normalizeLocalAsrLanguage,
+  normalizeLocalAsrModel,
   resolveAsrProvider,
 } from "../dictation/asrProvider.js";
 
@@ -64,6 +66,7 @@ export const DEFAULT_SETTINGS = {
   welcomeText: BRAND.welcome,
   asrProvider: "openai",
   appleSpeechLocale: DEFAULT_APPLE_SPEECH_LOCALE,
+  localAsrModel: DEFAULT_LOCAL_ASR_MODEL,
   localAsrLanguage: DEFAULT_LOCAL_ASR_LANGUAGE,
   asrEndpoint: "",
   asrModel: "Qwen/Qwen3-ASR-1.7B",
@@ -203,6 +206,7 @@ export function normalizeSettings(raw, nativePlatform = "") {
       welcomeText: normalizeWelcomeText(source.welcomeText),
       asrProvider,
       appleSpeechLocale: normalizeAppleSpeechLocale(source.appleSpeechLocale),
+      localAsrModel: normalizeLocalAsrModel(source.localAsrModel),
       localAsrLanguage: normalizeLocalAsrLanguage(source.localAsrLanguage),
       asrEndpoint: asString(source.asrEndpoint, DEFAULT_SETTINGS.asrEndpoint).trim(),
       asrModel: asString(source.asrModel, DEFAULT_SETTINGS.asrModel).trim(),

@@ -5895,6 +5895,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
+ "bzip2 0.6.1",
  "cpal",
  "keyring",
  "objc2",
@@ -5903,6 +5904,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sherpa-onnx",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",

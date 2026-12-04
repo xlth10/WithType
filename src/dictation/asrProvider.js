@@ -2,6 +2,23 @@
 export const ASR_PROVIDERS = ["local", "openai", "apple"];
 export const DEFAULT_APPLE_SPEECH_LOCALE = "zh-CN";
 export const DEFAULT_LOCAL_ASR_LANGUAGE = "auto";
+export const DEFAULT_LOCAL_ASR_MODEL = "sensevoice-small-int8";
+export const LOCAL_ASR_MODELS = [
+  {
+    id: "funasr-nano-int8",
+    label: "FunASR-Nano 中英增强（Qwen3-0.6B · 原生词典热词 · 约 715 MB）",
+    shortLabel: "FunASR-Nano 中英增强",
+    sizeHint: "约 715 MB（解压后 ~950 MB）",
+    summary: "基于 Qwen3-0.6B，中英混说、纯英文与专有名词识别大幅增强，并原生注入个人词典热词；耗时约 1–1.7 秒。",
+  },
+  {
+    id: "sensevoice-small-int8",
+    label: "SenseVoice-Small 极速轻量（纯中文极快 · 约 228 MB）",
+    shortLabel: "SenseVoice 极速版",
+    sizeHint: "约 228 MB",
+    summary: "纯中文与日常口述毫秒级出字（约 200–500 ms），内存占用更小，适合轻度英文场景。",
+  },
+];
 export const LOCAL_ASR_LANGUAGES = [
   ["auto", "自动识别（中 / 英 / 粤 / 日 / 韩混说）"],
   ["zh", "中文优先"],
@@ -39,6 +56,17 @@ export function normalizeAppleSpeechLocale(value) {
   catch { return DEFAULT_APPLE_SPEECH_LOCALE; }
 }
 
+export function normalizeLocalAsrModel(value) {
+  if (typeof value !== "string") return DEFAULT_LOCAL_ASR_MODEL;
+  const trimmed = value.trim();
+  return LOCAL_ASR_MODELS.some((item) => item.id === trimmed) ? trimmed : DEFAULT_LOCAL_ASR_MODEL;
+}
+
+export function localAsrModelMeta(id) {
+  const normalized = normalizeLocalAsrModel(id);
+  return LOCAL_ASR_MODELS.find((item) => item.id === normalized) || LOCAL_ASR_MODELS[0];
+}
+
 export function normalizeLocalAsrLanguage(value) {
   if (typeof value !== "string") return DEFAULT_LOCAL_ASR_LANGUAGE;
   const trimmed = value.trim().toLowerCase();
@@ -67,7 +95,7 @@ export function speechConfigured(settings, nativePlatform) {
 }
 
 export function speechModelLabel(settings) {
-  if (isLocalAsr(settings)) return "SenseVoice 本地模型";
+  if (isLocalAsr(settings)) return localAsrModelMeta(settings?.localAsrModel).shortLabel;
   return isAppleAsr(settings) ? "Apple 系统语音识别" : settings?.asrModel || "尚未设置模型";
 }
 

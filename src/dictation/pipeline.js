@@ -153,7 +153,7 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
         asrProvider: settings.asrProvider === "local" ? "local" : settings.asrProvider === "apple" ? "apple" : "openai",
         appleSpeechLocale: settings.asrProvider === "local" ? (settings.localAsrLanguage || "auto") : (settings.appleSpeechLocale || "zh-CN"),
         asrEndpoint: settings.asrEndpoint,
-        asrModel: settings.asrModel,
+        asrModel: settings.asrProvider === "local" ? (settings.localAsrModel || "sensevoice-small-int8") : settings.asrModel,
         textEndpoint: settings.textEndpoint,
         textModel: settings.textModel,
         textFastModel: settings.textFastModel,

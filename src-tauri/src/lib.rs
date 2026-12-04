@@ -476,7 +476,7 @@ impl AsrConfig {
         if self.is_apple() {
             require_apple_speech_ready(&apple_speech::status(self.locale.clone(), true).await?)?;
         } else if self.is_local() {
-            local_asr::prepare(&self.locale).await?;
+            local_asr::prepare(&self.model, &self.locale, &self.hot_words).await?;
         }
         Ok(())
     }
@@ -807,7 +807,7 @@ async fn test_connection(
         return config.prepare().await;
     }
     if config.is_local() {
-        return local_asr::verify_ready(&config.locale).await;
+        return local_asr::verify_ready(&config.model, &config.locale).await;
     }
     let AsrConfig {
         endpoint, model, ..
@@ -891,7 +891,10 @@ pub(crate) async fn transcribe_with_config(
         AsrProvider::Apple => {
             apple_speech::transcribe(audio, config.locale, &config.hot_words, cancelled).await
         }
-        AsrProvider::Local => local_asr::transcribe(audio, config.locale, cancelled).await,
+        AsrProvider::Local => {
+            local_asr::transcribe(audio, config.model, config.locale, &config.hot_words, cancelled)
+                .await
+        }
         AsrProvider::OpenAi => {
             transcribe_bytes_with_cancel(
                 audio,

@@ -475,6 +475,7 @@ html[data-surface=overlay] #root, html[data-surface=answer] #root { width: 100%;
 .background-status { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
 .text-preview-panel { margin: 16px 28px; }
 .text-preview-text { white-space: pre-wrap; max-height: 220px; overflow-y: auto; overflow-wrap: anywhere; }
+.hud-learned { max-width: calc(100% - 16px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
 .hud-badge { position: absolute; bottom: 0; left: 0; right: 0; text-align: center; font-size: 10px; color: var(--muted); }
 
 :root { color-scheme: light dark; }

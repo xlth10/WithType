@@ -228,19 +228,19 @@ function StatusDot({ online }) {
 }
 
 function Overlay({ state, level, intent, phase, countdown, onStop, onCancel }) {
-  const label = statusLabel(state, intent, phase);
+  const label = state === "learned" ? `已记住 · ${phase}` : statusLabel(state, intent, phase);
   const cancelLabel = state === "recording" ? "取消录音" : state === "processing" ? "取消处理" : "关闭提示";
   return (
     <main className="overlay-shell">
       <section className={`voice-hud ${state} ${intent || "dictation"}`} aria-label={label} title={label}>
-        <VoiceMotion state={state} level={level} width={76} height={26} feedback />
+        {state === "learned" ? <span className="hud-learned">{label}</span> : <VoiceMotion state={state} level={level} width={76} height={26} feedback />}
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{label}</span>
         {phase === "background-unavailable" && <span className="hud-badge">输入未就绪</span>}
         {state === "pending" ? <span className="hud-badge">切回后输入</span> : countdown !== null ? <span className="hud-badge">{phase === "choose-target" ? `${countdown}秒后输入` : `还剩${countdown}秒`}</span> : state === "processing" ? <span className="hud-badge">{phase === "text" ? "整理中" : "识别中"}</span> : intent && intent !== "dictation" && state !== "idle" && <span className="hud-badge">{INTENT_META[intent]?.label || "口述"}</span>}
-        <div className="hud-controls">
+        {state !== "learned" && <div className="hud-controls">
           {state === "recording" && <button onClick={onStop} aria-label="结束录音"><Stop size={15} weight="fill" /></button>}
           <button onClick={onCancel} aria-label={state === "pending" ? "取消自动填入" : "取消或关闭"}><X size={16} /></button>
-        </div>
+        </div>}
       </section>
     </main>
   );
@@ -1432,7 +1432,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         await vocabularyStoreRef.current.update(async (current) => {
           const { undoAutoLearned } = await import("./vocabulary/learning.js");
           const next = undoAutoLearned(current, undoToken);
-          removed = current.entries.length - next.entries.length;
+          removed = current.entries.filter((entry) => !next.entries.some((item) => item.id === entry.id)).length;
           return next;
         });
         notify(removed ? "已撤销本次学习；以后再次纠正仍可学习" : "词条已被修改或删除，本次撤销未改变词库", true);
@@ -2062,7 +2062,10 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
         undoToken = result.undoToken;
         return result.state;
       }).then(() => {
-        if (learned.length) notifyLearnedWords(learned, undoToken);
+        if (disposed || !settingsRef.current.autoLearn || !learned.length) return;
+        notifyLearnedWords(learned, undoToken);
+        const phase = learned[0].target;
+        void desktopInvoke("set_overlay_state", { state: "learned", phase }).catch(() => {});
       }).catch((error) => notify(`词汇未保存：${describeError(error)}`, false));
     }) : null;
     return () => { disposed = true; if (listener) listener.then((off) => off()); };

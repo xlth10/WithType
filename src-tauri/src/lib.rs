@@ -226,12 +226,16 @@ struct FloatingContext {
     overlay_state: Option<OverlayState>,
 }
 impl FloatingContext {
+    fn can_show_learning(&self) -> bool {
+        self.overlay_state.as_ref().is_none_or(|current| matches!(current.state.as_str(), "idle" | "done" | "learned"))
+    }
+
     fn dismiss_overlay(&mut self, revision: u64) -> Option<OverlayState> {
         let current = self.overlay_state.as_ref()?;
         if current.revision == revision && current.state == "idle" {
             return Some(current.clone());
         }
-        if current.revision != revision || !matches!(current.state.as_str(), "done" | "error") {
+        if current.revision != revision || !matches!(current.state.as_str(), "done" | "error" | "learned") {
             return None;
         }
         let idle = OverlayState {
@@ -1590,6 +1594,12 @@ fn set_overlay_state(
     let new_session = {
         let context = app.state::<FloatingContextState>();
         let mut context = context.0.lock().map_err(|e| e.to_string())?;
+        if state == "learned" && !context.can_show_learning() {
+            return Ok(());
+        }
+        if state == "idle" && context.overlay_state.as_ref().is_some_and(|current| current.state == "learned") {
+            return Ok(());
+        }
         let fresh = context.overlay_state.as_ref().is_none_or(|previous| {
             previous.state == "idle" || (state == "recording" && previous.state != "recording")
         });
@@ -2039,7 +2049,7 @@ mod overlay_tests {
 
     #[test]
     fn only_current_terminal_feedback_can_be_dismissed() {
-        for state in ["done", "error"] {
+        for state in ["done", "error", "learned"] {
             let mut context = FloatingContext {
                 overlay_state: Some(OverlayState {
                     state: state.into(),
@@ -2059,7 +2069,7 @@ mod overlay_tests {
 
     #[test]
     fn delayed_feedback_cannot_dismiss_active_recording_or_processing() {
-        for state in ["recording", "processing"] {
+        for state in ["recording", "processing", "pending", "error"] {
             let mut context = FloatingContext {
                 overlay_state: Some(OverlayState {
                     state: state.into(),
@@ -2068,7 +2078,10 @@ mod overlay_tests {
                 }),
                 ..Default::default()
             };
-            assert!(context.dismiss_overlay(2).is_none());
+            assert!(!context.can_show_learning());
+            if state != "error" {
+                assert!(context.dismiss_overlay(2).is_none());
+            }
             assert_eq!(context.overlay_state.as_ref().unwrap().state, state);
         }
     }

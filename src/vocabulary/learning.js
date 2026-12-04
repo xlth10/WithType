@@ -32,11 +32,19 @@ function editDistance(a, b) {
   }
   return row[b.length];
 }
+// Recognizer spellings with digits are lexical only in these bounded forms.
+function isTechnicalShorthand(variant, target) {
+  const source = normalize(variant), destination = normalize(target);
+  return (source === "k8s" && destination === "kubernetes")
+    || (/^[a-z]{2,5}8$/.test(source) && `${source.slice(0, -1)} 吧` === destination);
+}
+const digitString = (s) => (s.match(/\p{N}/gu) || []).join("");
+
 export function soundsLike(variant, target) {
-  const digits = (s) => (s.match(/[0-9０-９]/g) || []).join("");
-  if (digits(variant) !== digits(target)) return false;
+  if (isTechnicalShorthand(variant, target)) return true;
+  if (digitString(variant) !== digitString(target)) return false;
   const a = soundUnits(variant), b = soundUnits(target);
-  if (!a.length || !b.length || normalize(variant) === normalize(target)) return false;
+  if (!a.length || !b.length || variant.trim() === target.trim()) return false;
   if (a.every((x) => x.han) && b.every((x) => x.han)) {
     if (a.length !== b.length || a.length < 2) return false;
     return a.every((x, i) => x.char === b[i].char || (
@@ -44,7 +52,10 @@ export function soundsLike(variant, target) {
     ));
   }
   const s = a.map((x) => x.sound).join(""), t = b.map((x) => x.sound).join("");
-  return s !== t && editDistance(s, t) / Math.max(s.length, t.length) <= 0.5;
+  if (s === t) return true; // casing or word spacing
+  const distance = editDistance(s, t);
+  return (distance === 1 && Math.max(s.length, t.length) >= 2)
+    || distance / Math.max(s.length, t.length) <= 0.5;
 }
 export function validCorrection({ variant, target }, soundCheck = true) {
   if (!validCorrectionStructure({ variant, target })) return false;
@@ -124,8 +135,7 @@ export function normalizeVocabulary(raw, now = Date.now()) {
 // Explicit history teaching may skip the phonetic check, but changing a number,
 // date or grammatical homophone is still content editing, not a lexical hint.
 function safeExplicitHint(pair) {
-  const digits = (s) => (s.match(/[\p{N}]/gu) || []).join("");
-  if (digits(pair.variant) !== digits(pair.target)) return false;
+  if (digitString(pair.variant) !== digitString(pair.target) && !isTechnicalShorthand(pair.variant, pair.target)) return false;
   if (/(?:周|星期|礼拜)[一二三四五六日天]|[零〇一二两三四五六七八九十百千万亿]+[年月日号点时分秒元块次个]/u.test(pair.variant + pair.target)) return false;
   if (Array.from(pair.variant).length === Array.from(pair.target).length && Array.from(pair.variant).some((c, i) => c !== Array.from(pair.target)[i] && meaningful.some((group) => group.includes(c) && group.includes(Array.from(pair.target)[i])))) return false;
   return validateVocabularyWord(pair.target).valid;
@@ -134,6 +144,7 @@ function safeExplicitHint(pair) {
 export function learnCorrections(state, { original, edited, sessionId, manual = false, asHotword = false, vocabulary = "", now = Date.now() }) {
   const next = normalizeVocabulary(state, now);
   const learned = [], added = [];
+  const promotions = {};
   const manualRules = parseCorrections(vocabulary);
   for (const pair of extractCorrections(original, edited, { manual })) {
     if ((asHotword || !manual) && !safeExplicitHint(pair)) continue;
@@ -141,8 +152,30 @@ export function learnCorrections(state, { original, edited, sessionId, manual = 
     const wordKey = targetKey(pair.target);
     const replacements = [...manualRules, ...next.entries.filter((entry) => entry.kind !== "hotword")];
     if (replacements.some((entry) => correctionKey(entry) === key) || conflicts(pair, replacements)) continue;
-    if (!manual && (next.dismissed.includes(key) || next.dismissed.includes(wordKey)
-      || [...manualRules, ...next.entries].some((entry) => normalize(entry.target) === normalize(pair.target)))) continue;
+    if (!manual) {
+      if (typeof sessionId !== "string" || !sessionId || next.dismissed.includes(key)
+        || next.dismissed.includes(wordKey)) continue;
+      if ([...manualRules, ...replacements].some((entry) => normalize(entry.target) === normalize(pair.target))) continue;
+      const hotword = next.entries.find((entry) => entry.kind === "hotword" && normalize(entry.target) === normalize(pair.target));
+      if (hotword && hotword.source !== "auto") continue;
+      const candidate = next.candidates.find((entry) => correctionKey(entry) === key);
+      if (candidate?.sessionId === sessionId) continue;
+      // Old candidates without a linked hotword were created under a different policy.
+      if (hotword && candidate?.sessionId && candidate.hotwordId === hotword.id) {
+        const entry = { ...pair, kind: "replacement", source: "auto", learnedAt: now, id: createVocabularyEntryId() };
+        next.entries = [entry, ...next.entries.filter((item) => item !== hotword)];
+        next.candidates = next.candidates.filter((item) => item.hotwordId !== hotword.id && correctionKey(item) !== key);
+        promotions[entry.id] = { hotword, candidate };
+        added.push(entry);
+        learned.push(pair);
+        continue;
+      }
+      if (hotword) {
+        if (hotword.id) next.candidates = [...next.candidates.filter((item) => correctionKey(item) !== key),
+          { ...pair, count: 1, lastSeen: now, sessionId, hotwordId: hotword.id }].slice(-200);
+        continue;
+      }
+    }
     // Teaching an existing correct word is idempotent. It must never downgrade
     // a user-managed entry or rewrite an explicit replacement rule.
     if (asHotword && [...manualRules, ...next.entries].some((entry) => normalize(entry.target) === normalize(pair.target))) continue;
@@ -151,20 +184,36 @@ export function learnCorrections(state, { original, edited, sessionId, manual = 
     const entry = { ...pair, ...(!manual || asHotword ? { kind: "hotword" } : {}), source: manual ? "manual" : "auto", learnedAt: now,
       ...(!manual ? { id: createVocabularyEntryId() } : {}) };
     next.entries = [...retained, entry];
-    if (!manual) added.push(structuredClone(entry));
     next.candidates = next.candidates.filter((candidate) => correctionKey(candidate) !== key);
+    if (!manual) {
+      added.push(entry);
+      next.candidates = [...next.candidates, { ...pair, count: 1, lastSeen: now, sessionId, hotwordId: entry.id }].slice(-200);
+    }
     next.dismissed = next.dismissed.filter((dismissed) => dismissed !== key && dismissed !== wordKey);
     learned.push(pair);
   }
-  return { state: next, learned, ...(added.length ? { undoToken: { entries: added } } : {}) };
+  return { state: next, learned, ...(added.length ? { undoToken: { entries: structuredClone(added), promotions: structuredClone(promotions) } } : {}) };
 }
 
 /** Undo only the exact records created by this notification. A later edit wins. */
-export function undoAutoLearned(state, token) {
-  const next = normalizeVocabulary(state);
+export function undoAutoLearned(state, token, now = Date.now()) {
+  const next = normalizeVocabulary(state, now);
   if (!Array.isArray(token?.entries)) return next;
-  const snapshots = new Map(token.entries.filter((entry) => entry?.id && entry.source === "auto" && entry.kind === "hotword").map((entry) => [entry.id, JSON.stringify(entry)]));
-  next.entries = next.entries.filter((entry) => !snapshots.has(entry.id) || snapshots.get(entry.id) !== JSON.stringify(entry));
+  const snapshots = new Map(token.entries.filter((entry) => entry?.id && entry.source === "auto").map((entry) => [entry.id, JSON.stringify(entry)]));
+  const restored = [];
+  const removed = new Set();
+  next.entries = next.entries.filter((entry) => {
+    if (snapshots.get(entry.id) !== JSON.stringify(entry)) return true;
+    removed.add(entry.id);
+    const previous = token.promotions?.[entry.id];
+    if (previous) restored.push(previous);
+    return false;
+  });
+  next.candidates = next.candidates.filter((candidate) => !removed.has(candidate.hotwordId));
+  for (const { hotword, candidate } of restored) {
+    next.entries.push(hotword);
+    next.candidates.push(candidate);
+  }
   return next;
 }
 export function dismissCorrection(state, pair) {
@@ -172,12 +221,12 @@ export function dismissCorrection(state, pair) {
   const next = normalizeVocabulary(state);
   // A deleted hotword stays disabled even if a future recognizer mishears the
   // same target differently. Legacy dismissals retain their existing pair scope.
-  const isHotword = pair.kind === "hotword" || next.entries.some((entry) => entry.kind === "hotword" && correctionKey(entry) === key);
+  const isHotword = pair.source === "auto" || pair.kind === "hotword" || next.entries.some((entry) => entry.kind === "hotword" && correctionKey(entry) === key);
   const keys = [key, ...(isHotword ? [targetKey(pair.target)] : [])];
   const dismissed = [...new Set([...next.dismissed, ...keys])];
   if (dismissed.length > 5000) throw new Error("忽略记录已满，请先导出并整理词库");
   next.entries = next.entries.filter((entry) => correctionKey(entry) !== key && !(isHotword && entry.kind === "hotword" && normalize(entry.target) === normalize(pair.target)));
-  next.candidates = next.candidates.filter((entry) => correctionKey(entry) !== key);
+  next.candidates = next.candidates.filter((entry) => correctionKey(entry) !== key && !(isHotword && normalize(entry.target) === normalize(pair.target)));
   next.dismissed = dismissed;
   return next;
 }

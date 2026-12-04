@@ -19,6 +19,11 @@ struct Range {
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     static kCFBooleanTrue: CF;
+    static kCFRunLoopDefaultMode: CF;
+    fn CFRunLoopGetCurrent() -> CF;
+    fn CFRunLoopAddSource(run_loop: CF, source: CF, mode: CF);
+    fn CFRunLoopRemoveSource(run_loop: CF, source: CF, mode: CF);
+    fn CFRunLoopRunInMode(mode: CF, seconds: f64, return_after_source: u8) -> i32;
     static kCFTypeDictionaryKeyCallBacks: c_void;
     static kCFTypeDictionaryValueCallBacks: c_void;
     fn CFDictionaryCreate(
@@ -54,6 +59,9 @@ extern "C" {
     fn AXUIElementIsAttributeSettable(element: CF, name: CF, settable: *mut u8) -> i32;
     fn AXUIElementSetMessagingTimeout(element: CF, timeout: f32) -> i32;
     fn AXUIElementGetPid(element: CF, pid: *mut i32) -> i32;
+    fn AXObserverCreate(pid: i32, callback: extern "C" fn(CF, CF, CF, *mut c_void), observer: *mut CF) -> i32;
+    fn AXObserverAddNotification(observer: CF, element: CF, name: CF, context: *mut c_void) -> i32;
+    fn AXObserverGetRunLoopSource(observer: CF) -> CF;
     fn AXValueGetValue(value: CF, kind: u32, out: *mut c_void) -> u8;
     fn CGEventSourceFlagsState(state: i32) -> u64;
     fn CGEventCreateKeyboardEvent(source: CF, key: u16, down: bool) -> CF;
@@ -182,6 +190,52 @@ impl FocusedCorrectionField {
             return None;
         }
         self.element.attr("AXValue")?.text()
+    }
+}
+
+
+/// The AX notification only wakes the worker. It contains no field text.
+/// Some applications do not publish it, so the worker also polls every 250 ms.
+pub(crate) struct ValueNotifications {
+    _observer: Object,
+    source: CF,
+    run_loop: CF,
+}
+impl ValueNotifications {
+    pub(crate) fn wait_for_change(&self, timeout: Duration) -> bool {
+        const HANDLED_SOURCE: i32 = 4;
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, timeout.as_secs_f64(), 1) == HANDLED_SOURCE }
+    }
+}
+impl Drop for ValueNotifications {
+    fn drop(&mut self) {
+        unsafe { CFRunLoopRemoveSource(self.run_loop, self.source, kCFRunLoopDefaultMode); }
+    }
+}
+impl FocusedCorrectionField {
+    pub(crate) fn value_notifications(&self) -> Option<ValueNotifications> {
+        extern "C" fn wake(_: CF, _: CF, _: CF, _: *mut c_void) {}
+        let mut pid = 0;
+        let mut observer = ptr::null();
+        unsafe {
+            if AXUIElementGetPid(self.element.0, &mut pid) != 0
+                || AXObserverCreate(pid, wake, &mut observer) != 0
+            {
+                return None;
+            }
+            let observer = Object::own(observer)?;
+            let changed = Object::string("AXValueChanged");
+            if AXObserverAddNotification(observer.0, self.element.0, changed.0, ptr::null_mut()) != 0 {
+                return None;
+            }
+            let source = AXObserverGetRunLoopSource(observer.0);
+            if source.is_null() {
+                return None;
+            }
+            let run_loop = CFRunLoopGetCurrent();
+            CFRunLoopAddSource(run_loop, source, kCFRunLoopDefaultMode);
+            Some(ValueNotifications { _observer: observer, source, run_loop })
+        }
     }
 }
 
@@ -387,7 +441,9 @@ pub(super) fn capture(
             .remove(&key)
             .filter(|target| target.created.elapsed() <= Duration::from_secs(5))
             .unwrap_or_else(Target::missing),
-        None => values.remove(&id).unwrap_or_else(|| snapshot(include_selection)),
+        None => values
+            .remove(&id)
+            .unwrap_or_else(|| snapshot(include_selection)),
     };
     let info = target.capture.clone().for_selection(include_selection);
     if values.len() >= 256 {
@@ -564,9 +620,10 @@ pub(super) fn deliver(
             }
         }
     }
-    // Only a witnessed paste at the captured UTF-16 selection can begin
-    // learning. Failed/unverified sends and copy-only actions never observe.
-    if result.pasted && learn && crate::correction_monitor::is_enabled() {
+    if (result.pasted || result.status == "sent")
+        && learn
+        && crate::correction_monitor::is_enabled()
+    {
         let anchors = target
             .before
             .as_ref()
@@ -578,13 +635,18 @@ pub(super) fn deliver(
                     usize::try_from(range.length).ok()?,
                 )
             });
-        if let (Some(field), Some(anchors)) = (target.field, anchors) {
+        if let Some(field) = target
+            .field
+            .filter(|field| field_reason(field) == Reason::Ready)
+        {
             crate::correction_monitor::start_confirmed(
                 app,
                 text,
                 id,
                 FocusedCorrectionField { element: field },
                 anchors,
+                target.before,
+                result.pasted,
                 flag,
             );
         }
@@ -669,15 +731,33 @@ mod tests {
     #[test]
     fn extract_utf16_slice_reads_selection_accurately() {
         assert_eq!(
-            extract_utf16_slice("前🙂选中文后", Range { location: 3, length: 3 }),
+            extract_utf16_slice(
+                "前🙂选中文后",
+                Range {
+                    location: 3,
+                    length: 3
+                }
+            ),
             Some("选中文".into())
         );
         assert_eq!(
-            extract_utf16_slice("abc", Range { location: 1, length: 0 }),
+            extract_utf16_slice(
+                "abc",
+                Range {
+                    location: 1,
+                    length: 0
+                }
+            ),
             Some(String::new())
         );
         assert_eq!(
-            extract_utf16_slice("abc", Range { location: 2, length: 5 }),
+            extract_utf16_slice(
+                "abc",
+                Range {
+                    location: 2,
+                    length: 5
+                }
+            ),
             None
         );
     }

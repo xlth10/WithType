@@ -12,22 +12,26 @@ const observe = (state, sessionId, extra = {}) => learnCorrections(state, {
   original: "明天联系徐向开会。", edited: "明天联系徐翔开会。", sessionId, now: NOW, ...extra,
 });
 
-test("一次有效纠正积累正确热词，重复任务和重复事件都幂等且不做强制替换", () => {
+test("一次有效纠正积累正确热词，同次投递幂等，独立投递二次纠正晋升", () => {
   const initial = emptyVocabulary();
   const first = observe(initial, "session-1");
   assert.deepEqual(first.learned, [PAIR]);
   assert.match(first.state.entries[0].id, /^[\da-f-]{36}$/i);
   assert.deepEqual(first.state.entries.map(({ id, ...entry }) => entry), [{ ...PAIR, kind: "hotword", source: "auto", learnedAt: NOW }]);
   assert.deepEqual(first.undoToken.entries, first.state.entries);
-  assert.deepEqual(first.state.candidates, []);
+  assert.deepEqual(first.state.candidates, [{ ...PAIR, count: 1, sessionId: "session-1", lastSeen: NOW, hotwordId: first.state.entries[0].id }]);
   assert.deepEqual(observe(first.state, "session-1"), { state: first.state, learned: [] });
-  assert.deepEqual(observe(first.state, "session-2"), { state: first.state, learned: [] });
+  const promoted = observe(first.state, "session-2");
+  assert.equal(promoted.state.entries[0].kind, "replacement");
+  assert.equal(applyLearnedVocabulary("联系徐向开会", promoted.state.entries), "联系徐翔开会");
+  assert.deepEqual(collectAsrHotWords("", promoted.state.entries), ["徐翔"]);
+  assert.deepEqual(promoted.state.candidates, []);
   assert.equal(applyLearnedVocabulary("联系徐向开会", first.state.entries), "联系徐向开会");
   assert.deepEqual(collectAsrHotWords("", first.state.entries), ["徐翔"]);
   assert.deepEqual(initial, emptyVocabulary(), "学习不能修改调用方的原快照");
 });
 
-test("旧候选只在载入时保留；新的有效纠正直接记正确词，不继续两次确认门槛", () => {
+test("旧候选没有对应热词时，新的纠正从第一次开始", () => {
   const candidate = { ...PAIR, count: 1, lastSeen: NOW, sessionId: "session-old" };
   const state = { ...emptyVocabulary(), candidates: [candidate] };
   assert.deepEqual(normalizeVocabulary(state, NOW).candidates, [candidate]);
@@ -35,7 +39,7 @@ test("旧候选只在载入时保留；新的有效纠正直接记正确词，�
   const result = observe(state, "session-new");
   assert.deepEqual(result.learned, [PAIR]);
   assert.equal(result.state.entries[0].kind, "hotword");
-  assert.deepEqual(result.state.candidates, []);
+  assert.equal(result.state.candidates[0].sessionId, "session-new");
 });
 
 test("载入丢弃过期、未来时间与不安全候选", () => {
@@ -70,7 +74,7 @@ test("纯增加、纯删除、标点与超长文档不产生全局规则", () =>
   for (const [original, edited] of [["明天开会", "明天上午开会"], ["明天上午开会", "明天开会"], ["好的。", "好的！"], ["", "徐翔"], ["徐向", ""], ["徐向".repeat(300), "徐翔".repeat(300)]]) {
     assert.deepEqual(extractCorrections(original, edited), []);
   }
-  for (const pair of [{ variant: "a", target: "alpha" }, { variant: "向", target: "翔" }, { variant: "a sentence!", target: "a sentence?" }, { variant: "徐向".repeat(7), target: "徐翔".repeat(7) }]) {
+  for (const pair of [{ variant: "向", target: "翔" }, { variant: "a sentence!", target: "a sentence?" }, { variant: "徐向".repeat(7), target: "徐翔".repeat(7) }]) {
     assert.equal(validCorrection(pair, false), false);
   }
 });
@@ -200,3 +204,12 @@ test("ASR提示总量100且检查最多1000项，后续条目不会被访问", (
   const forbidden = [Object.defineProperty({}, "target", { get() { throw new Error("手动词条已用完检查预算"); } })];
   assert.deepEqual(collectAsrHotWords("=\n".repeat(1000), forbidden), []);
 });
+
+for (const [variant, target] of [["we type", "WithType"], ["k8s", "Kubernetes"], ["pr8", "PR 吧"], ["withtype", "WithType"], ["ai", "AI"], ["go", "Go"]]) {
+  test(`学词支持 ${variant} → ${target}`, () => {
+    const first = observe(emptyVocabulary(), "first", { original: variant, edited: target });
+    assert.equal(first.state.entries[0].kind, "hotword");
+    const second = observe(first.state, "second", { original: variant, edited: target });
+    assert.equal(applyLearnedVocabulary(variant, second.state.entries), target);
+  });
+}

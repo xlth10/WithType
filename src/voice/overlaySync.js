@@ -1,4 +1,4 @@
-export const OVERLAY_DISMISS_DELAYS = Object.freeze({ idle: 0, done: 180, error: 1800 });
+export const OVERLAY_DISMISS_DELAYS = Object.freeze({ idle: 0, done: 180, error: 1800, learned: 1600 });
 
 export function connectOverlay({ listen, invoke, onState, onLevel }) {
   let disposed = false;

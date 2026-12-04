@@ -67,6 +67,7 @@ pub fn get_vocabulary_learning_capability() -> LearningCapability {
 pub(crate) struct Anchors {
     prefix: String,
     suffix: String,
+    previous_selection: String,
 }
 
 #[cfg(any(windows, test))]
@@ -87,10 +88,10 @@ impl Anchors {
         Some(Self {
             prefix: String::from_utf16(&units[..start]).ok()?,
             suffix: String::from_utf16(&units[end..]).ok()?,
+            previous_selection: String::from_utf16(&units[start..end]).ok()?,
         })
     }
-    #[cfg(any(windows, test))]
-    fn capture(before: &str, after: &str, delivered: &str) -> Option<Self> {
+    pub(crate) fn capture(before: &str, after: &str, delivered: &str) -> Option<Self> {
         if before == after || delivered.trim().is_empty() {
             return None;
         }
@@ -106,6 +107,7 @@ impl Anchors {
                 .then(|| Self {
                     prefix: prefix.into(),
                     suffix: suffix.into(),
+                    previous_selection: before[prefix.len()..before.len() - suffix.len()].into(),
                 })
             });
         let anchor = possible.next()?;
@@ -115,10 +117,65 @@ impl Anchors {
         Some(anchor)
     }
     fn segment<'a>(&self, current: &'a str) -> Option<&'a str> {
-        current
-            .strip_prefix(&self.prefix)?
-            .strip_suffix(&self.suffix)
+        if let Some(exact) = current
+            .strip_prefix(&self.prefix)
+            .and_then(|s| s.strip_suffix(&self.suffix))
+        {
+            return Some(exact);
+        }
+        // Read the two sides separately so an edit to one anchor never trims
+        // punctuation from the dictated text next to the untouched anchor.
+        let start = anchored_side(&self.prefix, current, true)?;
+        let end = anchored_side(&self.suffix, current, false)?;
+        current.get(start..current.len().checked_sub(end)?)
     }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn witnesses_delivery(&self, current: &str, delivered: &str) -> bool {
+        let canonical = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.segment(current).is_some_and(|segment| {
+            segment != self.previous_selection && canonical(segment) == canonical(delivered)
+        })
+    }
+}
+
+/// Permit punctuation and whitespace changes in the 24 characters closest
+/// to the insertion, with the rest of the field fixed to avoid unrelated text.
+#[cfg(any(windows, target_os = "macos", test))]
+fn anchored_side(original: &str, field: &str, left: bool) -> Option<usize> {
+    if (left && field.starts_with(original)) || (!left && field.ends_with(original)) {
+        return Some(original.len());
+    }
+    const LOCAL: usize = 24;
+    const EXTRA_PUNCTUATION: usize = 2;
+    let punctuation = |c: char| c.is_whitespace() || ",.!?:;，。！？：；、".contains(c);
+    let (anchor, nearby): (Vec<_>, Vec<_>) = if left {
+        let split = original.char_indices().rev().nth(LOCAL - 1).map_or(0, |(i, _)| i);
+        let field = field.strip_prefix(&original[..split])?;
+        (original[split..].chars().collect(), field.chars().take(LOCAL + EXTRA_PUNCTUATION).collect())
+    } else {
+        let split = original.char_indices().nth(LOCAL).map_or(original.len(), |(i, _)| i);
+        let field = field.strip_suffix(&original[split..])?;
+        (original[..split].chars().rev().collect(), field.chars().rev().take(LOCAL + EXTRA_PUNCTUATION).collect())
+    };
+    let lexical: Vec<_> = anchor.iter().copied().filter(|c| !punctuation(*c)).collect();
+    if lexical.is_empty() { return None; }
+    let mut characters = nearby.iter().copied().peekable();
+    let mut consumed = 0;
+    for expected in lexical {
+        loop {
+            let actual = characters.next()?;
+            consumed += actual.len_utf8();
+            if actual == expected { break; }
+            if !punctuation(actual) { return None; }
+        }
+    }
+    // An original punctuation run belongs to the context. If it was shortened,
+    // consume at most its original length and leave the edited words intact.
+    let boundary = anchor.iter().rev().take_while(|c| punctuation(**c)).count();
+    consumed += characters.take(boundary).take_while(|c| punctuation(*c)).map(char::len_utf8).sum::<usize>();
+    let removed_anchor_bytes = anchor.iter().map(|c| c.len_utf8()).sum::<usize>();
+    Some(original.len() - removed_anchor_bytes + consumed)
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -294,7 +351,7 @@ mod platform {
                     return;
                 }
                 if !matches!(
-                    control_rx.recv_timeout(Duration::from_millis(500)),
+                    control_rx.recv_timeout(Duration::from_millis(250)),
                     Err(RecvTimeoutError::Timeout)
                 ) {
                     return;
@@ -317,9 +374,6 @@ mod platform {
                     if edited != delivered
                         && GENERATION.load(Ordering::SeqCst) == generation
                         && is_enabled()
-                        && field.is_focused()
-                        && GENERATION.load(Ordering::SeqCst) == generation
-                        && is_enabled()
                     {
                         let _ = app.emit_to(
                             "main",
@@ -334,7 +388,7 @@ mod platform {
                 };
                 while started.elapsed() < Duration::from_secs(60) {
                     if !matches!(
-                        control_rx.recv_timeout(Duration::from_millis(500)),
+                        control_rx.recv_timeout(Duration::from_millis(250)),
                         Err(RecvTimeoutError::Timeout)
                     ) {
                         return;
@@ -342,19 +396,13 @@ mod platform {
                     if GENERATION.load(Ordering::SeqCst) != generation || !is_enabled() {
                         return;
                     }
-                    if !field.is_focused() {
+                    let value = field.is_focused().then(|| field.read()).flatten();
+                    if GENERATION.load(Ordering::SeqCst) != generation || !is_enabled() {
                         return;
                     }
-                    let Some(value) = field.read() else {
-                        return;
-                    };
-                    if GENERATION.load(Ordering::SeqCst) != generation
-                        || !is_enabled()
-                        || !field.is_focused()
-                    {
-                        return;
-                    }
-                    match observation.sample(started.elapsed(), true, anchors.segment(&value)) {
+                    let focused = field.is_focused();
+                    let segment = value.as_deref().and_then(|value| anchors.segment(value));
+                    match observation.sample(started.elapsed(), focused, segment) {
                         Observed::Pending => {}
                         Observed::Stop => return,
                         Observed::Correction(edited) => {
@@ -363,7 +411,6 @@ mod platform {
                         }
                     }
                 }
-                // Focus changes and expiry discard unsettled edits.
             })
             .ok()?;
         if ready_rx
@@ -391,8 +438,7 @@ mod platform;
 #[cfg(target_os = "macos")]
 pub(crate) use platform::start_confirmed;
 
-/// A correction must remain in the verified range and settle before emission.
-/// Focus loss, unreadable values and the absolute deadline never flush drafts.
+/// Only previously sampled edits can be recovered on focus loss or clearing.
 #[cfg(any(windows, target_os = "macos", test))]
 struct Observation {
     original: String,
@@ -422,13 +468,18 @@ impl Observation {
         segment: Option<&str>,
     ) -> Observed {
         use std::time::Duration;
-        if !focused || elapsed >= Duration::from_secs(60) {
+        if elapsed >= Duration::from_secs(60) {
             return Observed::Stop;
         }
-        let Some(segment) = segment else {
-            return Observed::Stop;
-        };
-        if segment.trim().is_empty() || segment.chars().count() > 12000 {
+        if !focused || segment.is_none_or(|text| text.trim().is_empty()) {
+            return if self.last != self.original {
+                Observed::Correction(self.last.clone())
+            } else {
+                Observed::Stop
+            };
+        }
+        let segment = segment.unwrap();
+        if segment.chars().count() > 12000 {
             return Observed::Stop;
         }
         if segment != self.last {
@@ -436,7 +487,7 @@ impl Observation {
             self.changed_at = elapsed;
         }
         if self.last != self.original
-            && elapsed.saturating_sub(self.changed_at) >= Duration::from_secs(4)
+            && elapsed.saturating_sub(self.changed_at) >= Duration::from_millis(1500)
         {
             return Observed::Correction(self.last.clone());
         }
@@ -476,53 +527,73 @@ mod tests {
     }
 
     #[test]
-    fn correction_requires_four_seconds_stable_in_the_same_focused_range() {
+    fn local_boundaries_allow_small_punctuation_edits() {
+        let a = Anchors::capture("前文， 后文", "前文， 徐相后文", "徐相").unwrap();
+        assert_eq!(a.segment("前文：徐翔后文"), Some("徐翔"));
+        assert_eq!(a.segment("不同前文：徐翔后文"), None);
+        assert_eq!(a.segment("前文：徐翔新后文"), Some("徐翔新"));
+        let a = Anchors::from_utf16_range("前旧词后", 1, 2).unwrap();
+        assert!(a.witnesses_delivery("前徐相后", "徐相"));
+        assert!(!a.witnesses_delivery("前旧词后", "旧词"));
+    }
+
+    #[test]
+    fn weak_anchors_allow_interior_punctuation_on_both_sides() {
+        let left = "很远的前文前面一段足够长的固定内容不属于当前听写，另一段 ";
+        let right = " 后续内容，接下来是结尾";
+        let before = format!("{left}{right}");
+        let after = format!("{left}维泰，{right}");
+        let anchors = Anchors::capture(&before, &after, "维泰，").unwrap();
+        assert_eq!(anchors.segment(&after.replace("，另一段", " 另一段").replace("内容，接下来", "内容：接下来").replace("维泰", "微泰")), Some("微泰，"));
+        assert_eq!(anchors.segment(&after.replacen("很远的前文", "改动了远端", 1)), None);
+        assert_eq!(anchors.segment(&after.replace("后续内容", "其他文字")), None);
+    }
+
+    #[test]
+    fn settles_after_1500_ms_and_restarts_on_each_edit() {
         use super::{Observation, Observed};
         use std::time::Duration;
         let mut o = Observation::new("徐相".into());
         assert_eq!(
-            o.sample(Duration::from_secs(1), true, Some("徐翔")),
+            o.sample(Duration::from_millis(250), true, Some("徐翔")),
             Observed::Pending
         );
         assert_eq!(
-            o.sample(Duration::from_secs(4), true, Some("徐翔")),
+            o.sample(Duration::from_millis(500), true, Some("徐翔项目")),
             Observed::Pending
         );
         assert_eq!(
-            o.sample(Duration::from_secs(5), true, Some("徐翔")),
-            Observed::Correction("徐翔".into())
-        );
-        let mut o = Observation::new("徐相".into());
-        o.sample(Duration::from_secs(1), true, Some("徐翔"));
-        o.sample(Duration::from_secs(3), true, Some("徐翔项目"));
-        assert_eq!(
-            o.sample(Duration::from_secs(5), true, Some("徐翔项目")),
+            o.sample(Duration::from_millis(1999), true, Some("徐翔项目")),
             Observed::Pending
         );
         assert_eq!(
-            o.sample(Duration::from_secs(7), true, Some("徐翔项目")),
+            o.sample(Duration::from_millis(2000), true, Some("徐翔项目")),
             Observed::Correction("徐翔项目".into())
         );
     }
 
     #[test]
-    fn focus_loss_timeout_unreadable_or_invalid_range_does_not_flush_drafts() {
+    fn rescues_only_an_already_observed_edit_on_focus_loss_or_clear() {
         use super::{Observation, Observed};
         use std::time::Duration;
-        for (elapsed, focused, segment) in [
-            (5, false, Some("徐翔")),
-            (60, true, Some("徐翔")),
-            (5, true, None),
-            (5, true, Some("  ")),
-        ] {
+        for (focused, segment) in [(false, Some("other")), (true, None), (true, Some("  "))] {
             let mut o = Observation::new("徐相".into());
-            o.sample(Duration::from_secs(1), true, Some("徐翔"));
             assert_eq!(
-                o.sample(Duration::from_secs(elapsed), focused, segment),
+                o.sample(Duration::from_millis(250), focused, segment),
                 Observed::Stop
+            );
+            o.sample(Duration::from_millis(250), true, Some("徐翔"));
+            assert_eq!(
+                o.sample(Duration::from_millis(500), focused, segment),
+                Observed::Correction("徐翔".into())
             );
         }
         let mut o = Observation::new("徐相".into());
+        o.sample(Duration::from_millis(250), true, Some("徐翔"));
+        assert_eq!(
+            o.sample(Duration::from_secs(60), false, None),
+            Observed::Stop
+        );
         assert_eq!(
             o.sample(Duration::from_secs(1), true, Some(&"长".repeat(12001))),
             Observed::Stop

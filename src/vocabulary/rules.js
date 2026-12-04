@@ -36,10 +36,10 @@ export function validateVocabularyWord(value) {
 export function validCorrectionStructure({ variant, target }) {
   if (typeof variant !== "string" || typeof target !== "string") return false;
   const lengths = [Array.from(variant).length, Array.from(target).length];
-  if (normalizeWord(variant) === normalizeWord(target) || Math.min(...lengths) < 1 || Math.max(...lengths) > 12 || Math.max(...lengths) / Math.min(...lengths) > 5) return false;
+  if (variant.trim() === target.trim() || Math.min(...lengths) < 1 || Math.max(...lengths) > 12 || Math.max(...lengths) / Math.min(...lengths) > 5) return false;
   for (const text of [variant, target]) {
     if (/[。！？!?；;\n\r=|\u0000]/u.test(text) || (text.match(/[，,、：:]/g) || []).length >= 2) return false;
-    if (!/[\p{L}]/u.test(text) || /^[A-Za-z0-9]$/.test(text)) return false;
+    if (!/\p{L}/u.test(text) || /[\p{Cc}\p{Cf}]/u.test(text)) return false;
   }
   return !(han.test(variant) && han.test(target));
 }

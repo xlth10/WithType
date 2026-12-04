@@ -5,7 +5,7 @@ import { MAX_RULES, MAX_AUTO_HOTWORDS, collectAsrHotWords, getAsrVocabularySumma
 import { upsertVocabularyWord, validateVocabularyWord, previewVocabularyCsv, importVocabularyEntries, exportVocabularyCsv, MAX_CSV_BYTES, MAX_CSV_ROWS } from "../src/vocabulary/management.js";
 
 const NOW = Date.UTC(2026, 9, 20);
-const learn = (state = emptyVocabulary(), more = {}) => learnCorrections(state, { original: "联系徐向", edited: "联系徐翔", now: NOW, ...more });
+const learn = (state = emptyVocabulary(), more = {}) => learnCorrections(state, { original: "联系徐向", edited: "联系徐翔", sessionId: "first", now: NOW, ...more });
 const word = (target, source = "manual") => ({ target, kind: "hotword", source });
 
 test("直接添加正确词不建立替换，手动和导入来源重启保留", () => {
@@ -50,7 +50,7 @@ test("自动学习30条配额不占用手动词容量，人工词与旧替换不
 
 test("撤销学习不记录忽略且允许以后再次学习，永久删除则阻止重新学习", () => {
   const first = learn();
-  const undone = undoAutoLearned(first.state, first.undoToken);
+  const undone = undoAutoLearned(first.state, first.undoToken, NOW);
   assert.deepEqual(undone.entries, []);
   assert.deepEqual(undone.dismissed, []);
   assert.equal(learn(undone).learned.length, 1);
@@ -63,11 +63,11 @@ test("撤销学习不记录忽略且允许以后再次学习，永久删除则�
 test("旧撤销通知不会删除之后编辑或重新学习的词条", () => {
   const first = learn();
   const edited = upsertVocabularyWord(first.state, "徐翔明", { entry: first.state.entries[0], now: NOW + 1 });
-  assert.deepEqual(undoAutoLearned(edited, first.undoToken), edited);
-  const second = learn(undoAutoLearned(first.state, first.undoToken));
+  assert.deepEqual(undoAutoLearned(edited, first.undoToken, NOW), edited);
+  const second = learn(undoAutoLearned(first.state, first.undoToken, NOW));
   assert.notEqual(second.state.entries[0].id, first.state.entries[0].id);
-  assert.deepEqual(undoAutoLearned(second.state, first.undoToken), second.state);
-  assert.deepEqual(undoAutoLearned(first.state, { entries: [{ ...first.state.entries[0], target: "别的词" }] }), first.state);
+  assert.deepEqual(undoAutoLearned(second.state, first.undoToken, NOW), second.state);
+  assert.deepEqual(undoAutoLearned(first.state, { entries: [{ ...first.state.entries[0], target: "别的词" }] }, NOW), first.state);
 });
 
 test("历史明确教学可记非近音正确词但不生成替换，也不学习数字日期或语法改动", () => {
@@ -207,4 +207,11 @@ test("导入同目标替换保留手动正确词来源与编辑身份，新增�
   assert.deepEqual(collectAsrHotWords("", restored.entries), ["WithType"]);
   const reverse = upsertVocabularyWord({ ...emptyVocabulary(), entries: [{ variant: "with type", target: "WithType", source: "import" }] }, "WithType");
   assert.equal(reverse.entries.length, 2);
+});
+
+test("撤销晋升恢复原热词和第一次观察", () => {
+  const first = learn();
+  const second = learn(first.state, { sessionId: "second" });
+  assert.equal(second.state.entries[0].kind, "replacement");
+  assert.deepEqual(undoAutoLearned(second.state, second.undoToken, NOW), first.state);
 });

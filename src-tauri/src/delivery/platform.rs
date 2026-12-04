@@ -410,6 +410,7 @@ struct Pending {
     app: tauri::AppHandle,
     learn: bool,
     expires: Instant,
+    clipboard_before: Option<ClipboardSnapshot>,
 }
 impl Pending {
     fn publish(&self, result: Delivery) {
@@ -452,7 +453,7 @@ fn poll_pending(slot: &mut Option<Pending>) {
             let mut pending = slot.take().unwrap();
             let copied = AtomicBool::new(true);
             match perform(pending.text.clone(), &pending.id, &mut pending.target, true,
-                &pending.flag, &copied, pending.app.clone(), pending.learn) {
+                &pending.flag, &copied, pending.app.clone(), pending.learn, &mut pending.clipboard_before) {
                 Ok(result) if result.status == "pending" => { *slot = Some(pending); },
                 Ok(result) => pending.publish(result),
                 Err(_) => pending.finish(Reason::Cancelled),
@@ -676,6 +677,7 @@ fn worker() -> Result<&'static SyncSender<Request>, String> {
                                 response,
                             } => {
                                 let mut target = targets.remove(&id);
+                                let mut clipboard_before = None;
                                 let result = perform(
                                     text.clone(),
                                     &id,
@@ -685,9 +687,10 @@ fn worker() -> Result<&'static SyncSender<Request>, String> {
                                     &copied,
                                     app.clone(),
                                     learn,
+                                    &mut clipboard_before,
                                 );
                                 if result.as_ref().is_ok_and(|r| r.status == "pending") {
-                                    pending = Some(Pending { text, id, target, flag, app, learn,
+                                    pending = Some(Pending { text, id, target, flag, app, learn, clipboard_before,
                                         expires: Instant::now() + RESUME_WAIT });
                                 }
                                 let _ = response.send(result);
@@ -784,6 +787,7 @@ pub(super) fn deliver(
     flag: Arc<AtomicBool>,
     app: tauri::AppHandle,
     learn: bool,
+    clipboard_before: &mut Option<ClipboardSnapshot>,
 ) -> Result<Delivery, String> {
     let (tx, rx) = mpsc::channel();
     let copied = Arc::new(AtomicBool::new(false));
@@ -923,7 +927,7 @@ fn perform(
             .unwrap_or(std::ptr::null_mut());
         // Check the original sequence while OpenClipboard excludes other writers.
         let sequence =
-            match write_clipboard(&text, owner, target.as_ref().map(|t| t.clipboard_seq), flag) {
+            match write_clipboard(&text, owner, target.as_ref().map(|t| t.clipboard_seq), flag, paste.then_some(&mut *clipboard_before)) {
                 Ok(sequence) => sequence,
                 Err(error) => return Ok(retained_for(error)),
             };
@@ -982,6 +986,16 @@ fn perform(
         if !sent {
             return Ok(copied_for(Reason::SendFailed));
         }
+        let restoring = clipboard_before.take().is_some_and(|snapshot| {
+            let owner = owner as isize;
+            thread::Builder::new()
+                .name("withtype-clipboard-restore".into())
+                .spawn(move || {
+                    thread::sleep(Duration::from_millis(160));
+                    let _ = restore_clipboard(snapshot, owner as _, sequence);
+                })
+                .is_ok()
+        });
         let verify = Instant::now();
         let mut verified = false;
         // Retry observation only. Never repeat Ctrl+V after an unconfirmed send.
@@ -1013,11 +1027,13 @@ fn perform(
                 Reason::SentUnverified
             },
             diagnostics: None,
-            message: match (verified, clipboard_unchanged) {
-                (true, true) => "已输入，正文保留在剪贴板",
-                (true, false) => "已输入；剪贴板已更新，正文可从历史取回",
-                (false, true) => "已发送粘贴，未确认输入；正文保留在剪贴板",
-                (false, false) => "已发送粘贴，未确认输入；剪贴板已更新，正文已保留",
+            message: match (verified, clipboard_unchanged, restoring) {
+                (true, _, true) => "已输入，正文可从历史记录复制",
+                (false, _, true) => "已发送粘贴，未确认输入；正文可从历史记录复制",
+                (true, true, false) => "已输入，正文保留在剪贴板",
+                (true, false, false) => "已输入；剪贴板已更新，正文可从历史取回",
+                (false, true, false) => "已发送粘贴，未确认输入；正文保留在剪贴板",
+                (false, false, false) => "已发送粘贴，未确认输入；剪贴板已更新，正文已保留",
             }
             .into(),
         })
@@ -1053,45 +1069,14 @@ fn perform(
     }
 }
 
-fn write_clipboard(
-    text: &str,
-    owner: windows_sys::Win32::Foundation::HWND,
-    expected: Option<u32>,
-    flag: &AtomicBool,
-) -> Result<u32, Reason> {
-    use windows_sys::Win32::{
-        Foundation::{GlobalFree, HGLOBAL},
-        System::{
-            DataExchange::{
-                CloseClipboard, EmptyClipboard, GetClipboardOwner, OpenClipboard, SetClipboardData,
-            },
-            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
-        },
-    };
-    struct Memory(HGLOBAL);
-    impl Drop for Memory {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    GlobalFree(self.0);
-                }
-            }
-        }
-    }
-    struct Clipboard;
-    impl Drop for Clipboard {
-        fn drop(&mut self) {
-            unsafe {
-                CloseClipboard();
-            }
-        }
-    }
-    unsafe {
-        let data: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut memory = Memory(GlobalAlloc(
-            GMEM_MOVEABLE,
-            data.len().checked_mul(2).ok_or(Reason::ClipboardFailed)?,
-        ));
+#[derive(Debug, PartialEq)]
+struct ClipboardSnapshot(Vec<(u32, Vec<u8>)>);
+
+struct ClipboardMemory(windows_sys::Win32::Foundation::HGLOBAL);
+impl ClipboardMemory {
+    unsafe fn new(bytes: &[u8]) -> Result<Self, Reason> {
+        use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+        let memory = Self(GlobalAlloc(GMEM_MOVEABLE, bytes.len()));
         if memory.0.is_null() {
             return Err(Reason::ClipboardFailed);
         }
@@ -1099,25 +1084,149 @@ fn write_clipboard(
         if pointer.is_null() {
             return Err(Reason::ClipboardFailed);
         }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), pointer.cast::<u16>(), data.len());
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len());
         GlobalUnlock(memory.0);
-        if owner.is_null() || OpenClipboard(owner) == 0 {
+        Ok(memory)
+    }
+
+    unsafe fn publish(&mut self, format: u32) -> Result<(), Reason> {
+        if windows_sys::Win32::System::DataExchange::SetClipboardData(format, self.0).is_null() {
             return Err(Reason::ClipboardFailed);
         }
-        let _clipboard = Clipboard;
+        self.0 = std::ptr::null_mut(); // Ownership passed to Windows.
+        Ok(())
+    }
+}
+impl Drop for ClipboardMemory {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { windows_sys::Win32::Foundation::GlobalFree(self.0); }
+        }
+    }
+}
+
+struct ClipboardLock;
+impl ClipboardLock {
+    unsafe fn open(owner: windows_sys::Win32::Foundation::HWND) -> Result<Self, Reason> {
+        if owner.is_null() || windows_sys::Win32::System::DataExchange::OpenClipboard(owner) == 0 {
+            return Err(Reason::ClipboardFailed);
+        }
+        Ok(Self)
+    }
+}
+impl Drop for ClipboardLock {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::System::DataExchange::CloseClipboard(); }
+    }
+}
+
+fn clipboard_byte_format(format: u32, registered_name: &str) -> bool {
+    // CF_TEXT, CF_OEMTEXT, CF_UNICODETEXT, CF_LOCALE, CF_DIB, CF_DIBV5, CF_HDROP.
+    matches!(format, 1 | 7 | 13 | 16 | 8 | 17 | 15)
+        || (format >= 0xc000 && matches!(registered_name,
+            "HTML Format" | "Rich Text Format" | "Rich Text Format Without Objects" | "PNG" | "JFIF"))
+}
+
+// Caller holds OpenClipboard. Opaque handles must never be treated as HGLOBAL.
+unsafe fn snapshot_clipboard() -> Result<ClipboardSnapshot, Reason> {
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, SetLastError},
+        System::{
+            DataExchange::{EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW, IsClipboardFormatAvailable},
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        },
+    };
+    const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+    let mut formats = Vec::new();
+    let mut total = 0;
+    let mut format = 0;
+    loop {
+        SetLastError(0);
+        format = EnumClipboardFormats(format);
+        if format == 0 {
+            return if GetLastError() == 0 { Ok(ClipboardSnapshot(formats)) } else { Err(Reason::ClipboardPreserved) };
+        }
+        // Windows can synthesize CF_BITMAP from a stored DIB.
+        if format == 2 && (IsClipboardFormatAvailable(8) != 0 || IsClipboardFormatAvailable(17) != 0) {
+            continue;
+        }
+        let mut name = [0u16; 128];
+        let len = if format >= 0xc000 { GetClipboardFormatNameW(format, name.as_mut_ptr(), name.len() as i32).max(0) as usize } else { 0 };
+        if !clipboard_byte_format(format, &String::from_utf16_lossy(&name[..len])) {
+            return Err(Reason::ClipboardPreserved);
+        }
+        let handle = GetClipboardData(format);
+        if handle.is_null() {
+            return Err(Reason::ClipboardPreserved);
+        }
+        let size = GlobalSize(handle);
+        if size == 0 || size > MAX_SNAPSHOT_BYTES - total {
+            return Err(Reason::ClipboardPreserved);
+        }
+        let pointer = GlobalLock(handle);
+        if pointer.is_null() {
+            return Err(Reason::ClipboardPreserved);
+        }
+        let bytes = std::slice::from_raw_parts(pointer.cast::<u8>(), size).to_vec();
+        GlobalUnlock(handle);
+        formats.push((format, bytes));
+        total += size;
+    }
+}
+
+fn restore_clipboard(snapshot: ClipboardSnapshot, owner: windows_sys::Win32::Foundation::HWND, sequence: u32) -> Result<(), Reason> {
+    use windows_sys::Win32::System::DataExchange::EmptyClipboard;
+    if sequence == 0 || unsafe { GetClipboardSequenceNumber() } != sequence {
+        return Err(Reason::ClipboardChanged);
+    }
+    unsafe {
+        // Allocate before opening or emptying the current clipboard.
+        let pending = snapshot.0.iter().map(|(format, bytes)| Ok((*format, ClipboardMemory::new(bytes)?)))
+            .collect::<Result<Vec<_>, Reason>>()?;
+        let _clipboard = ClipboardLock::open(owner)?;
+        if GetClipboardSequenceNumber() != sequence {
+            return Err(Reason::ClipboardChanged);
+        }
+        if EmptyClipboard() == 0 {
+            return Err(Reason::ClipboardFailed);
+        }
+        for (format, mut memory) in pending {
+            memory.publish(format)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_clipboard(
+    text: &str,
+    owner: windows_sys::Win32::Foundation::HWND,
+    expected: Option<u32>,
+    flag: &AtomicBool,
+    snapshot: Option<&mut Option<ClipboardSnapshot>>,
+) -> Result<u32, Reason> {
+    use windows_sys::Win32::System::DataExchange::{EmptyClipboard, GetClipboardOwner};
+    unsafe {
+        let data: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+        let mut memory = ClipboardMemory::new(&data)?;
+        let clipboard = ClipboardLock::open(owner)?;
         if expected.is_some_and(|old| GetClipboardSequenceNumber() != old) {
             return Err(Reason::ClipboardChanged);
         }
         if flag.load(Ordering::SeqCst) {
             return Err(Reason::Cancelled);
         }
-        if EmptyClipboard() == 0 || SetClipboardData(13, memory.0).is_null() {
+        if let Some(previous) = snapshot {
+            if previous.is_none() {
+                *previous = Some(snapshot_clipboard()?);
+            }
+        }
+        if EmptyClipboard() == 0 {
             return Err(Reason::ClipboardFailed);
         }
-        memory.0 = std::ptr::null_mut(); // Windows owns the transferred memory.
+        memory.publish(13)?;
         // CloseClipboard synthesizes CF_TEXT/CF_OEMTEXT/CF_LOCALE and advances
         // the sequence again. A stamp taken while locked rejects our own write.
-        drop(_clipboard);
+        drop(clipboard);
         let sequence = GetClipboardSequenceNumber();
         // A different writer may have won immediately after the lock released.
         // Do not adopt its sequence and then paste its content into the target.
@@ -1134,7 +1243,17 @@ mod clipboard_tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
 
     #[test]
-    #[ignore = "uses the desktop clipboard; the desktop fixture saves and restores its formats"]
+    fn clipboard_formats_only_copy_known_global_memory_handles() {
+        assert!(clipboard_byte_format(8, ""));
+        assert!(clipboard_byte_format(13, ""));
+        assert!(clipboard_byte_format(0xc012, "HTML Format"));
+        assert!(clipboard_byte_format(0xc012, "PNG"));
+        assert!(!clipboard_byte_format(2, ""));
+        assert!(!clipboard_byte_format(0xc012, "Opaque application format"));
+    }
+
+    #[test]
+    #[ignore = "uses the desktop clipboard; run only on a disposable Windows test desktop"]
     fn committed_sequence_matches_closed_clipboard_and_stale_writes_are_rejected() {
         unsafe {
             let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
@@ -1163,7 +1282,7 @@ mod clipboard_tests {
             let flag = AtomicBool::new(false);
             let before = GetClipboardSequenceNumber();
             let receipt =
-                write_clipboard("WithType clipboard regression", owner, Some(before), &flag)
+                write_clipboard("WithType clipboard regression", owner, Some(before), &flag, None)
                     .unwrap();
             assert_eq!(
                 receipt,
@@ -1176,11 +1295,18 @@ mod clipboard_tests {
                 "WithType clipboard regression"
             );
 
+            let mut snapshot = None;
+            let paste_sequence = write_clipboard("Temporary paste", owner, Some(receipt), &flag, Some(&mut snapshot)).unwrap();
+            assert!(snapshot.as_ref().unwrap().0.iter().any(|(format, _)| *format == 13));
+            restore_clipboard(snapshot.unwrap(), owner, paste_sequence).unwrap();
+            assert_eq!(clipboard.get_text().unwrap(), "WithType clipboard regression");
+
             clipboard.set_text("Newer user copy").unwrap();
             assert_eq!(
-                write_clipboard("Stale dictation", owner, Some(receipt), &flag),
+                write_clipboard("Stale dictation", owner, Some(receipt), &flag, None),
                 Err(Reason::ClipboardChanged)
             );
+            assert_eq!(restore_clipboard(ClipboardSnapshot(Vec::new()), owner, paste_sequence), Err(Reason::ClipboardChanged));
             assert_eq!(clipboard.get_text().unwrap(), "Newer user copy");
         }
     }

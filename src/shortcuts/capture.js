@@ -16,6 +16,7 @@ export const SINGLE_MODIFIER_CODES = new Map(Object.entries({
 }));
 
 const SINGLE_MODIFIER_LABELS = {
+  RightAlt: { mac: "Right ⌥ Option", other: "Right Alt" },
   RightOption: { mac: "Right ⌥ Option", other: "Right Alt" },
   LeftOption: { mac: "Left ⌥ Option", other: "Left Alt" },
   RightCommand: { mac: "Right ⌘ Cmd", other: "Right Win" },
@@ -24,7 +25,11 @@ const SINGLE_MODIFIER_LABELS = {
   RightShift: { mac: "Right ⇧ Shift", other: "Right Shift" },
 };
 
-export function singleModifierFromCode(code) {
+export function singleModifierFromCode(code, platform = "macos") {
+  if (platform === "windows") {
+    return { AltRight: "RightAlt", ControlRight: "RightControl", ShiftRight: "RightShift" }[code] || null;
+  }
+  if (platform !== "macos") return null;
   return SINGLE_MODIFIER_CODES.get(code) || null;
 }
 

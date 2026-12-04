@@ -680,7 +680,7 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
       }
       if (result.kind === "waiting") {
         const modCount = Number(event.ctrlKey) + Number(event.altKey) + Number(event.shiftKey) + Number(event.metaKey);
-        if (nativePlatform === "macos" && modCount <= 1 && singleModifierFromCode(event.code)) {
+        if (modCount <= 1 && singleModifierFromCode(event.code, nativePlatform)) {
           pendingSingleModRef.current = event.code;
         } else {
           pendingSingleModRef.current = null;
@@ -709,7 +709,7 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
         setCaptureMessage("快捷键正在准备，请稍后再按一次。");
         return;
       }
-      const single = singleModifierFromCode(event.code);
+      const single = singleModifierFromCode(event.code, nativePlatform);
       if (single) await commitShortcut(captureKind, single);
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -764,7 +764,7 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
 
   return (
     <section className="page-content">
-      <header className="page-heading"><div><h1>快捷键</h1><p>{nativePlatform === "macos" ? "macOS 支持单按右侧修饰键（如 Right ⌥ Option、Right ⌘ Cmd），轻按开关、长按松开即结束；也支持常规组合键，按 Esc 取消设置。" : "录音快捷键按一次开始，再按一次结束。快捷短语按一次即可填入。点击组合键可更改，按 Esc 取消设置。"}</p></div></header>
+      <header className="page-heading"><div><h1>快捷键</h1><p>{nativePlatform === "macos" ? "macOS 支持单按右侧修饰键（如 Right ⌥ Option、Right ⌘ Cmd），轻按开关、长按松开即结束；也支持常规组合键，按 Esc 取消设置。" : nativePlatform === "windows" ? "支持右 Alt、右 Ctrl、右 Shift 单键录音。轻按开关，长按松开即结束，也可设置组合键。" : "录音快捷键按一次开始，再按一次结束。快捷短语按一次即可填入。点击组合键可更改，按 Esc 取消设置。"}</p></div></header>
       <div className="panel settings-list">
         {rows.map(([kind, title, detail]) => {
           const preset = nativePlatform === "macos" ? (kind === "dictation" ? { value: "RightOption", label: "设为 Right ⌥" } : kind === "ask" ? { value: "RightCommand", label: "设为 Right ⌘" } : null) : null;
@@ -783,7 +783,7 @@ function ShortcutSettings({ settings, setSettings, customSkills, onNotice, busy,
       </div>
       <p className={`shortcut-capture-message ${captureMessage ? "error" : ""}`} role="status" aria-live="polite">
         {captureMessage || (captureKind
-          ? (nativePlatform === "macos" ? "单按右 Option / 右 Cmd 后松开即可绑定；或按组合键（Ctrl / Option / ⌘ + 主键）。" : "同时按住 Ctrl、Alt 或 Win，再按字母、数字、空格、方向键、标点或 F1–F24。")
+          ? (nativePlatform === "macos" ? "单按右 Option / 右 Cmd 后松开即可绑定；或按组合键（Ctrl / Option / ⌘ + 主键）。" : nativePlatform === "windows" ? "单按右 Alt、右 Ctrl 或右 Shift 后松开，或按下组合键。" : "同时按住 Ctrl、Alt 或 Win，再按字母、数字、空格、方向键、标点或 F1–F24。")
           : "新快捷键设置成功后才会替换原有绑定，各入口需使用不同的按键。")}
       </p>
       <div className="panel form-panel quick-phrase-panel">

@@ -24,6 +24,8 @@ mod text_stream;
 #[cfg(windows)]
 mod uia;
 mod vocabulary;
+#[cfg(any(windows, test))]
+mod windows_hotkey;
 
 use std::{
     fs,
@@ -1267,15 +1269,7 @@ fn cancel_paste(session_id: String) {
 }
 
 fn is_single_modifier_value(value: &str) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        macos_hotkey::is_single_modifier(value)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = value;
-        false
-    }
+    canonical_single_modifier(value).is_some()
 }
 
 fn canonical_single_modifier(value: &str) -> Option<&'static str> {
@@ -1283,7 +1277,11 @@ fn canonical_single_modifier(value: &str) -> Option<&'static str> {
     {
         macos_hotkey::canonical_name(value)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows_hotkey::canonical_name(value)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = value;
         None
@@ -1308,6 +1306,8 @@ fn unregister_shortcut_binding(app: &AppHandle, kind: &str, value: &str) {
     if is_single_modifier_value(value) {
         #[cfg(target_os = "macos")]
         let _ = macos_hotkey::set_binding(app, kind, None);
+        #[cfg(windows)]
+        let _ = windows_hotkey::set_binding(app, kind, None);
         let _ = (app, kind);
     } else {
         let _ = app.global_shortcut().unregister(value);
@@ -1385,7 +1385,9 @@ fn replace_shortcut(app: &AppHandle, kind: &str, value: &str) -> Result<(), Stri
     if let Some(canonical) = canonical_single_modifier(&stored) {
         #[cfg(target_os = "macos")]
         macos_hotkey::set_binding(app, kind, Some(canonical))?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        windows_hotkey::set_binding(app, kind, Some(canonical))?;
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = canonical;
     } else {
         manager

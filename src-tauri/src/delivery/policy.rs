@@ -100,6 +100,8 @@ pub enum Reason {
     ModifiersHeld,
     ClipboardChanged,
     ClipboardFailed,
+    #[cfg(windows)]
+    ClipboardPreserved,
     Cancelled,
     SendFailed,
     SentUnverified,
@@ -126,6 +128,8 @@ impl Reason {
             Self::ContentChanged => "光标附近的内容已变化",
             Self::ModifiersHeld => "快捷键尚未松开",
             Self::ClipboardChanged => "剪贴板已被更新，保留了新复制的内容",
+            #[cfg(windows)]
+            Self::ClipboardPreserved => "剪贴板内容无法安全还原，已保留原内容",
             Self::ClipboardFailed => "无法写入剪贴板",
             Self::Cancelled => "输入已取消",
             Self::SendFailed => "自动输入未完成",

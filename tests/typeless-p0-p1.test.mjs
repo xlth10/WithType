@@ -147,3 +147,12 @@ test("cleanShortFillers 与流水线在短句口水词与无文字服务兜底�
   });
   assert.equal(offlineRes.text, "先这样吧");
 });
+
+test("Windows accepts only the three right-hand single modifiers and canonicalizes Alt", () => {
+  assert.equal(singleModifierFromCode("AltRight", "windows"), "RightAlt");
+  assert.equal(singleModifierFromCode("ControlRight", "windows"), "RightControl");
+  assert.equal(singleModifierFromCode("ShiftRight", "windows"), "RightShift");
+  for (const key of ["AltLeft", "ControlLeft", "MetaRight", "KeyC"]) assert.equal(singleModifierFromCode(key, "windows"), null);
+  assert.equal(shortcutKey("RightAlt"), shortcutKey("RightOption"));
+  assert.equal(displayShortcut("RightAlt", "Win32"), "Right Alt");
+});

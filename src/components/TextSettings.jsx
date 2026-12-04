@@ -176,6 +176,11 @@ export function TextSettings({ settings, setSettings, invoke, onNotice, previewM
                 <option value="on">开启</option><option value="off">关闭</option>
               </select>
             </Field>
+            <Field label="根据当前应用微调风格" hint="在本地识别应用类别，仅向文字模型提供通用风格提示。">
+              <select value={settings.textContextAware === false ? "off" : "on"} onChange={(event) => patch({ textContextAware: event.target.value === "on" })}>
+                <option value="on">开启</option><option value="off">关闭</option>
+              </select>
+            </Field>
             <Field label="录音期间提前整理" hint="仅语音输入的自动整理模式生效，会增加文字请求。">
               <select value={settings.textIncremental ? "on" : "off"} onChange={(event) => patch({ textIncremental: event.target.value === "on" })}>
                 <option value="off">关闭</option><option value="on">开启</option>

@@ -14,6 +14,7 @@ import { applyVocabulary, cleanShortFillers, effectiveTextLength, formatCjkSpaci
 import { parseOutputLanguage, translationInstruction } from "../text/outputLanguage.js";
 import { splitText, stablePrefix, referenceTail, TEXT_CHUNK_LIMIT } from "../text/segments.js";
 import { copyResult, normalizeDelivery } from "./delivery.js";
+import { resolveContextProfile } from "../text/contextProfile.js";
 import { normalizeReference } from "../text/askContext.js";
 
 export const INTENTS = ["dictation", "command", "ask", "translate", "skill", "todo"];
@@ -144,6 +145,7 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
       translationLanguage: settings.defaultTranslationLanguage || "英文",
       skill: selectedSkill,
       windowContext,
+      contextProfile: resolveContextProfile(windowContext?.app, settings.textContextAware !== false),
       inputToken,
       reference: normalizeReference(reference),
       vocabulary: settings.vocabulary || "",
@@ -307,7 +309,7 @@ export function createPipeline({ invoke, onEvent = () => {}, clock = now, onTask
   }
 
   async function callProcessText(snapshot, { task, rawText, instruction, outputFormat, skillId, template, context = "", prefix = "", budget = stageBudget(snapshot) }) {
-    const messages = buildMessages({ ...template, instruction, outputFormat, rawText, task, reference: task === "ask" ? snapshot.reference : undefined, hotWords: snapshot.hotWords });
+    const messages = buildMessages({ ...template, instruction, outputFormat, rawText, task, reference: task === "ask" ? snapshot.reference : undefined, hotWords: snapshot.hotWords, contextProfile: snapshot.contextProfile });
     if (context) messages[1].content = `前文仅作衔接参考，不得复述或增加当前段没有的事实：\n<<<CONTEXT>>>\n${referenceTail(context)}\n<<<END CONTEXT>>>\n\n${messages[1].content}`;
     const fast = ["translate", "smart"].includes(task) ? snapshot.settings.textFastModel : "";
     const fallback = String(snapshot.settings.textFallbackModels || "").split(/[\n,，]/).map((name) => name.trim()).filter(Boolean).slice(0, 5);

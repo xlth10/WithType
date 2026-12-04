@@ -541,13 +541,39 @@ fn active_window_context() -> Option<ActiveWindowContext> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn active_window_context() -> Option<ActiveWindowContext> {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    use std::ffi::{c_char, CStr};
+    // Synchronous Tauri commands run on the UI thread. NSWorkspace supplies the
+    // frontmost app without reading an accessibility field or a window title.
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let frontmost: *mut AnyObject = msg_send![workspace, frontmostApplication];
+        let bundle: *mut AnyObject = msg_send![frontmost, bundleIdentifier];
+        let name: *mut AnyObject = msg_send![frontmost, localizedName];
+        let label = if bundle.is_null() { name } else { bundle };
+        if label.is_null() {
+            return None;
+        }
+        let text: *const c_char = msg_send![label, UTF8String];
+        if text.is_null() {
+            return None;
+        }
+        Some(ActiveWindowContext {
+            app: CStr::from_ptr(text).to_str().ok()?.to_owned(),
+            title: String::new(),
+        })
+    }
+}
+
 #[tauri::command]
 fn get_active_window_context() -> Option<ActiveWindowContext> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         active_window_context()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }

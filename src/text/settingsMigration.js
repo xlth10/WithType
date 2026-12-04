@@ -96,6 +96,7 @@ export const DEFAULT_SETTINGS = {
   textTimeoutMs: 60000,
   textStreaming: true,
   textIncremental: false,
+  textContextAware: true,
   // bearer = 走 Authorization 头；none = 私有内网服务显式声明不需要认证。
   textAuthMode: "bearer",
   selectedSkillId: "",
@@ -237,6 +238,7 @@ export function normalizeSettings(raw, nativePlatform = "") {
       textTimeoutMs: clampTimeout(source.textTimeoutMs, DEFAULT_SETTINGS.textTimeoutMs),
       textStreaming: asBoolean(source.textStreaming, DEFAULT_SETTINGS.textStreaming),
       textIncremental: asBoolean(source.textIncremental, DEFAULT_SETTINGS.textIncremental),
+      textContextAware: asBoolean(source.textContextAware, DEFAULT_SETTINGS.textContextAware),
       textAuthMode,
       selectedSkillId: asString(source.selectedSkillId, DEFAULT_SETTINGS.selectedSkillId),
     },

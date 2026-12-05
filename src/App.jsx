@@ -229,7 +229,7 @@ function StatusDot({ online }) {
 }
 
 function Overlay({ state, level, intent, phase, countdown, onStop, onCancel }) {
-  const label = state === "learned" ? `已记住 · ${phase}` : statusLabel(state, intent, phase);
+  const label = state === "learned" ? `记住·${phase}` : statusLabel(state, intent, phase);
   const cancelLabel = state === "recording" ? "取消录音" : state === "processing" ? "取消处理" : "关闭提示";
   return (
     <main className="overlay-shell">

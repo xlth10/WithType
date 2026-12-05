@@ -217,9 +217,31 @@ fn voice_range(detector: &sherpa_onnx::VoiceActivityDetector, samples: &[f32]) -
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn gated_asr_wav(samples: &[f32], apple: bool, detector: Option<&sherpa_onnx::VoiceActivityDetector>) -> Result<Option<Vec<u8>>, String> {
+fn gated_asr_wav(
+    samples: &[f32],
+    apple: bool,
+    detector: Option<&sherpa_onnx::VoiceActivityDetector>,
+) -> Result<Option<Vec<u8>>, String> {
     if let Some(detector) = detector {
-        return voice_range(detector, samples).map(|span| wav_bytes(&samples[span])).transpose();
+        if let Some(span) = voice_range(detector, samples) {
+            return wav_bytes(&samples[span]).map(Some);
+        }
+        if is_silent(samples) {
+            return Ok(None);
+        }
+        // A quiet or very short word can fall below Silero's confidence threshold.
+        // Require 6 ms of signal in a 40 ms window so isolated taps still fail.
+        let window = OUTPUT_RATE as usize / 25;
+        let minimum_signal = OUTPUT_RATE as usize * 6 / 1000;
+        if !samples.chunks(window).any(|chunk| {
+            chunk
+                .iter()
+                .filter(|sample| sample.abs() > SILENCE_FLOOR)
+                .count()
+                >= minimum_signal
+        }) {
+            return Ok(None);
+        }
     }
     asr_wav_bytes(samples, apple).map(Some)
 }
@@ -2284,6 +2306,34 @@ mod vad_tests {
             if value.abs() >= peak * 0.10 {
                 assert!(span.contains(&(16_000 + i)), "speech clipped at {i}: {span:?}");
             }
+        }
+    }
+
+    #[test]
+    fn falls_back_to_existing_asr_wav_when_vad_misses_low_signal() {
+        let fixture = include_bytes!("../tests/fixtures/silero-short-speech.wav");
+        let (_, speech) = crate::local_asr::decode_wav_pcm_f32(fixture).unwrap();
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/silero_vad.onnx");
+        let detector = crate::local_asr::load_voice_detector(&path).unwrap();
+        let peak = speech
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f32, f32::max);
+        let mut quiet = vec![0.0; 16_000];
+        quiet.extend(speech.iter().map(|value| value * (0.012 / peak)));
+        quiet.resize(quiet.len() + 16_000, 0.0);
+        assert!(!is_silent(&quiet));
+        assert!(voice_range(&detector, &quiet).is_none());
+        for apple in [false, true] {
+            let actual = gated_asr_wav(&quiet, apple, Some(&detector))
+                .unwrap()
+                .expect("quiet speech must reach ASR");
+            let expected = asr_wav_bytes(&quiet, apple).unwrap();
+            assert!(
+                actual == expected,
+                "fallback must preserve the usual ASR input"
+            );
         }
     }
 

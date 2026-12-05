@@ -270,6 +270,40 @@ mod worker_slot {
     }
 }
 
+#[cfg(any(windows, test))]
+fn wait_for_insertion(
+    control: &std::sync::mpsc::Receiver<worker_slot::Control>,
+    deadline: std::time::Instant,
+    before: &str,
+    delivered: &str,
+    still_focused: impl Fn() -> bool,
+    mut read: impl FnMut() -> Option<String>,
+) -> Option<Anchors> {
+    use std::{
+        sync::mpsc::{RecvTimeoutError, TryRecvError},
+        time::{Duration, Instant},
+    };
+
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        if !matches!(
+            control.recv_timeout(remaining.min(Duration::from_millis(60))),
+            Err(RecvTimeoutError::Timeout)
+        ) || Instant::now() >= deadline
+            || !still_focused()
+        {
+            return None;
+        }
+        let anchors = read().and_then(|after| Anchors::capture(before, &after, delivered));
+        if let Some(anchors) = anchors {
+            return (still_focused()
+                && Instant::now() < deadline
+                && matches!(control.try_recv(), Err(TryRecvError::Empty)))
+            .then_some(anchors);
+        }
+    }
+}
+
 #[cfg(windows)]
 mod platform {
     use super::worker_slot::{Control, PasteMonitor, WorkerSlot};
@@ -350,25 +384,17 @@ mod platform {
                 ) {
                     return;
                 }
-                if !matches!(
-                    control_rx.recv_timeout(Duration::from_millis(250)),
-                    Err(RecvTimeoutError::Timeout)
-                ) {
-                    return;
-                }
-                if GENERATION.load(Ordering::SeqCst) != generation
-                    || !is_enabled()
-                    || !field.is_focused()
-                {
-                    return;
-                }
-                let Some(after) = field.read() else {
-                    return;
-                };
-                let Some(anchors) = Anchors::capture(&before, &after, &delivered) else {
-                    return;
-                };
                 let started = Instant::now();
+                let Some(anchors) = wait_for_insertion(
+                    &control_rx,
+                    started + Duration::from_millis(1500),
+                    &before,
+                    &delivered,
+                    || GENERATION.load(Ordering::SeqCst) == generation && is_enabled() && field.is_focused(),
+                    || field.read(),
+                ) else {
+                    return;
+                };
                 let mut observation = Observation::new(delivered.clone());
                 let emit_correction = |edited: String| {
                     if edited != delivered
@@ -498,6 +524,92 @@ impl Observation {
 #[cfg(test)]
 mod tests {
     use super::Anchors;
+    #[test]
+    fn waits_for_a_delayed_paste_and_keeps_local_anchors() {
+        use super::wait_for_insertion;
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+
+        let (_tx, rx) = mpsc::channel();
+        let started = Instant::now();
+        let anchors = wait_for_insertion(
+            &rx,
+            started + Duration::from_millis(1500),
+            "前文， 后文",
+            "维泰",
+            || true,
+            || {
+                Some(
+                    if started.elapsed() < Duration::from_millis(300) {
+                        "前文， 后文"
+                    } else {
+                        "前文， 维泰后文"
+                    }
+                    .into(),
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(anchors.segment("前文：微泰后文"), Some("微泰"));
+    }
+
+    #[test]
+    fn stops_waiting_for_paste_on_timeout_focus_loss_or_cancellation() {
+        use super::{wait_for_insertion, worker_slot::Control};
+        use std::{
+            cell::Cell,
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+
+        let (tx, rx) = mpsc::channel();
+        assert!(wait_for_insertion(
+            &rx,
+            Instant::now() + Duration::from_millis(100),
+            "",
+            "词",
+            || true,
+            || None
+        )
+        .is_none());
+        assert!(wait_for_insertion(
+            &rx,
+            Instant::now() + Duration::from_secs(1),
+            "",
+            "词",
+            || false,
+            || panic!("read after focus loss")
+        )
+        .is_none());
+        let focused = Cell::new(true);
+        assert!(wait_for_insertion(
+            &rx,
+            Instant::now() + Duration::from_secs(1),
+            "",
+            "词",
+            || focused.get(),
+            || {
+                focused.set(false);
+                Some("词".into())
+            }
+        )
+        .is_none());
+        assert!(wait_for_insertion(
+            &rx,
+            Instant::now() + Duration::from_secs(1),
+            "",
+            "词",
+            || true,
+            || {
+                tx.send(Control::Cancel).unwrap();
+                Some("词".into())
+            }
+        )
+        .is_none());
+    }
+
     #[test]
     fn only_inserted_range_is_observed() {
         let a = Anchors::capture("前文后文", "前文徐翔后文", "徐翔").unwrap();

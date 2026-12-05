@@ -182,8 +182,8 @@ pub(crate) fn load_voice_detector(path: &Path) -> Option<sherpa_onnx::VoiceActiv
         num_threads: 1,
         silero_vad: SileroVadModelConfig {
             model: Some(path.to_str()?.to_owned()),
-            threshold: 0.5,
-            min_speech_duration: 0.22,
+            threshold: 0.38,
+            min_speech_duration: 0.14,
             min_silence_duration: 0.18,
             window_size: 512,
             max_speech_duration: 30.0,

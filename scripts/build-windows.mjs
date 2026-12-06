@@ -16,11 +16,13 @@ function run(command, args) {
 try {
   if (process.platform !== "win32") throw new Error("Windows release builds must run on Windows.");
   let target;
+  let publicOnly = false;
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--target") target = args[++i];
     else if (args[i].startsWith("--target=")) target = args[i].slice(9);
-    else throw new Error("Usage: npm run desktop:build -- [--target x86_64-pc-windows-gnu|x86_64-pc-windows-msvc]");
+    else if (args[i] === "--public-only") publicOnly = true;
+    else throw new Error("Usage: npm run desktop:build -- [--target x86_64-pc-windows-gnu|x86_64-pc-windows-msvc] [--public-only]");
   }
   if (!target) {
     const rust = spawnSync("rustc", ["-vV"], { encoding: "utf8", windowsHide: true });
@@ -29,15 +31,21 @@ try {
   }
   if (!["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"].includes(target)) throw new Error("A Windows x64 target is required.");
   const profile = process.env.WITHTYPE_PRIVATE_PROFILE || join(root, "private", "withtype-model-profile.json");
-  if (!existsSync(profile)) throw new Error("Missing private model profile. Set WITHTYPE_PRIVATE_PROFILE or create private/withtype-model-profile.json. Both editions are required.");
+  if (!publicOnly && !existsSync(profile)) throw new Error("Missing private model profile. Set WITHTYPE_PRIVATE_PROFILE or create private/withtype-model-profile.json. Both editions are required.");
   const cargoArgs = ["--manifest-path", "src-tauri/Cargo.toml", "--target", target];
   run("cargo", ["test", ...cargoArgs, "--lib"]);
   // Bundle only in the isolated release pipeline, avoiding versioned installers in target/.
   run(process.execPath, ["node_modules/@tauri-apps/cli/tauri.js", "build", "--target", target, "--no-bundle"]);
   run("cargo", ["test", ...cargoArgs, "--release", "--features", "tauri/custom-protocol", "--lib", "production_assets_tests"]);
   const targetDir = process.env.CARGO_TARGET_DIR || join(root, "src-tauri", "target");
-  run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-    "scripts/release-windows.ps1", "-ReleaseDir", join(targetDir, target, "release"), "-Target", target, "-ProfilePath", profile]);
+  const psArgs = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+    "scripts/release-windows.ps1", "-ReleaseDir", join(targetDir, target, "release"), "-Target", target];
+  if (publicOnly) {
+    psArgs.push("-PublicOnly");
+  } else {
+    psArgs.push("-ProfilePath", profile);
+  }
+  run("powershell.exe", psArgs);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

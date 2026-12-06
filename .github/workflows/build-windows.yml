@@ -21,16 +21,19 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      - name: Prepare private build input
+      - name: Build Windows public (and optional private) distribution
         shell: pwsh
         env:
           PRIVATE_PROFILE_JSON: ${{ secrets.WITHTYPE_PRIVATE_MODEL_PROFILE_JSON }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_PROFILE_JSON)) { throw 'WITHTYPE_PRIVATE_MODEL_PROFILE_JSON secret is required for the two-edition build.' }
-          New-Item -ItemType Directory -Force private | Out-Null
-          [IO.File]::WriteAllText((Join-Path $PWD 'private/withtype-model-profile.json'), $env:PRIVATE_PROFILE_JSON, [Text.UTF8Encoding]::new($false))
-      - run: npm ci
-      - run: npm run desktop:build
+          npm ci
+          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_PROFILE_JSON)) {
+            npm run desktop:build -- --public-only
+          } else {
+            New-Item -ItemType Directory -Force private | Out-Null
+            [IO.File]::WriteAllText((Join-Path $PWD 'private/withtype-model-profile.json'), $env:PRIVATE_PROFILE_JSON, [Text.UTF8Encoding]::new($false))
+            npm run desktop:build
+          }
       # Private installers contain credentials and remain on the build machine.
       - name: Upload public distribution only
         uses: actions/upload-artifact@v4

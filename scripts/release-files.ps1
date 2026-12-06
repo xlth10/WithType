@@ -1,4 +1,12 @@
 # Helpers shared by Windows packaging steps. Only remove a named direct child.
+function Get-Sha256Hex([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+    } finally { $sha.Dispose(); $stream.Dispose() }
+}
+
 function Remove-GeneratedDirectory([string]$Path, [string]$Parent) {
     $fullPath = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
     $fullParent = [IO.Path]::GetFullPath($Parent).TrimEnd('\', '/')
@@ -24,10 +32,10 @@ function New-VerifiedArchive([string[]]$Members, [string]$Destination) {
             $sha = [Security.Cryptography.SHA256]::Create()
             try {
                 $actual = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
-                if ($actual -ne (Get-FileHash -LiteralPath $member -Algorithm SHA256).Hash) { throw 'ZIP checksum mismatch.' }
+                if ($actual -ne (Get-Sha256Hex $member)) { throw 'ZIP checksum mismatch.' }
             } finally { $sha.Dispose(); $stream.Dispose() }
         }
     } finally { $zip.Dispose() }
-    $hash = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hash = (Get-Sha256Hex $Destination).ToLowerInvariant()
     [IO.File]::WriteAllText("$Destination.sha256", "$hash  $([IO.Path]::GetFileName($Destination))`r`n", [Text.Encoding]::ASCII)
 }

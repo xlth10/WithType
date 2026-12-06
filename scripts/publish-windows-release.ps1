@@ -1,6 +1,9 @@
 # Internal promotion step: called only after both editions have been tested.
 [CmdletBinding()]
-param([Parameter(Mandatory = $true)][string]$OutputRoot)
+param(
+    [Parameter(Mandatory = $true)][string]$OutputRoot,
+    [switch]$PublicOnly
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -34,20 +37,21 @@ if ((Test-Path -LiteralPath $previous) -and -not (Test-Path -LiteralPath $curren
 $verification = Get-Content -LiteralPath (Join-Path $candidate 'verification.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($verification.passed -ne $true) { throw 'Verification failed; current release is unchanged.' }
 $receipts = @()
-foreach ($edition in @('public', 'private')) {
+$editions = if ($PublicOnly) { @('public') } else { @('public', 'private') }
+foreach ($edition in $editions) {
     $folder = Join-Path $candidate $edition
     $installer = Join-Path $folder "WithType-$edition-setup.exe"
     $archive = Join-Path $folder "withtype-$edition-windows-x64.zip"
     if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Missing $edition installer." }
     $receipt = Get-Content -LiteralPath (Join-Path $folder 'build-receipt.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($receipt.edition -ne $edition) { throw 'Release edition mismatch.' }
-    if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $receipt.installerSha256 -or
-        (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $receipt.archiveSha256) {
+    if ((Get-Sha256Hex $installer) -ne $receipt.installerSha256 -or
+        (Get-Sha256Hex $archive) -ne $receipt.archiveSha256) {
         throw 'Release checksum mismatch; current release is unchanged.'
     }
     $receipts += $receipt
 }
-if ($receipts[0].sourceExecutableSha256 -ne $receipts[1].sourceExecutableSha256 -or $receipts[0].version -ne $receipts[1].version) {
+if ($receipts.Count -gt 1 -and ($receipts[0].sourceExecutableSha256 -ne $receipts[1].sourceExecutableSha256 -or $receipts[0].version -ne $receipts[1].version)) {
     throw 'Cannot publish editions from different executable builds.'
 }
 Remove-GeneratedDirectory $previous $root

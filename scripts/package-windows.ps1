@@ -1,4 +1,4 @@
-# MSVC CI 与 Windows GNU 本地构建共用：校验 x64 PE 文件，并生成可解压运行的包。
+﻿# MSVC CI 与 Windows GNU 本地构建共用：校验 x64 PE 文件，并生成可解压运行的包。
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$ReleaseDir,
@@ -80,7 +80,7 @@ This development build has not been signed.
 
 $checksumPath = Join-Path $stagingPath 'SHA256SUMS.txt'
 @($exeDestination, $loaderDestination) | ForEach-Object {
-    $hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hash = (Get-Sha256Hex $_).ToLowerInvariant()
     "$hash  $([System.IO.Path]::GetFileName($_))"
 } | Set-Content -LiteralPath $checksumPath -Encoding ASCII
 
@@ -102,13 +102,13 @@ try {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try {
             $actual = [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
-            if ($actual -ne (Get-FileHash -LiteralPath $member -Algorithm SHA256).Hash) {
+            if ($actual -ne (Get-Sha256Hex $member)) {
                 throw "Archive checksum mismatch: $member"
             }
         } finally { $sha.Dispose(); $stream.Dispose() }
     }
 } finally { $archive.Dispose() }
 
-$archiveHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+$archiveHash = (Get-Sha256Hex $archivePath).ToLowerInvariant()
 "$archiveHash  $([System.IO.Path]::GetFileName($archivePath))" | Set-Content -LiteralPath "$archivePath.sha256" -Encoding ASCII
 Write-Host "Verified Windows x64 portable package: $archivePath"

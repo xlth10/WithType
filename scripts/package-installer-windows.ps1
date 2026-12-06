@@ -21,7 +21,7 @@ $exe = Get-Item -LiteralPath $exePath
 if ($exe.VersionInfo.ProductName -ne $config.productName -or $exe.VersionInfo.ProductVersion -ne $config.version) {
     throw 'Release executable product/version does not match tauri.conf.json.'
 }
-$sourceHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
+$sourceHash = Get-Sha256Hex $exePath
 $importer = Join-Path $PSScriptRoot 'provision-withtype-models.ps1'
 $profileFile = $null
 $hook = $null
@@ -81,8 +81,8 @@ try {
         edition = $Edition
         version = $config.version
         sourceExecutableSha256 = $sourceHash
-        installerSha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash
-        archiveSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+        installerSha256 = Get-Sha256Hex $installerPath
+        archiveSha256 = Get-Sha256Hex $archivePath
     } | ConvertTo-Json
     [IO.File]::WriteAllText((Join-Path $outputPath 'build-receipt.json'), $receipt, [Text.UTF8Encoding]::new($false))
     Write-Host "Verified $Edition installer and ZIP."

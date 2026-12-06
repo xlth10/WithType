@@ -62,7 +62,7 @@ try {
     } finally { Pop-Location }
     $verification = @{ passed = $true; verifiedAt = [DateTime]::UtcNow.ToString('o'); checks = @('unit-tests', 'appearance', 'installer-integration', 'archive-checksums') } | ConvertTo-Json
     [IO.File]::WriteAllText((Join-Path $candidate 'verification.json'), $verification, [Text.UTF8Encoding]::new($false))
-    & (Join-Path $PSScriptRoot 'publish-windows-release.ps1') -OutputRoot $root
+    & (Join-Path $PSScriptRoot 'publish-windows-release.ps1') -OutputRoot $root -PublicOnly:$PublicOnly
 } finally {
     try { Remove-GeneratedDirectory $candidate $root } finally { $lock.Dispose() }
 }

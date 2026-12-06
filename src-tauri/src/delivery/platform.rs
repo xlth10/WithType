@@ -787,7 +787,6 @@ pub(super) fn deliver(
     flag: Arc<AtomicBool>,
     app: tauri::AppHandle,
     learn: bool,
-    clipboard_before: &mut Option<ClipboardSnapshot>,
 ) -> Result<Delivery, String> {
     let (tx, rx) = mpsc::channel();
     let copied = Arc::new(AtomicBool::new(false));
@@ -878,6 +877,7 @@ fn perform(
     copied: &AtomicBool,
     app: tauri::AppHandle,
     learn: bool,
+    clipboard_before: &mut Option<ClipboardSnapshot>,
 ) -> Result<Delivery, String> {
     let started = Instant::now();
     let mut diagnostics = DeliveryDiagnostics {

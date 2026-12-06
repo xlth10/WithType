@@ -2272,7 +2272,7 @@ mod tests {
                 ("keep-5".into(), 16 * 86_400, "keep-5"),
                 ("overflow".into(), 15 * 86_400, "overflow"),
             ];
-            let (kept, expired) = prune_recoverable_entries(items, now, 15, 5);
+            let (kept, expired) = crate::audio::platform::prune_recoverable_entries(items, now, 15, 5);
             assert_eq!(kept, vec!["keep-1", "keep-2", "keep-3", "keep-4", "keep-5"]);
             assert_eq!(expired, vec!["overflow", "expired"]);
         }

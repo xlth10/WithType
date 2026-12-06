@@ -28,7 +28,7 @@ fn desktop_input_fixture() {
                 let action = policy::pending_action(false, false, true, t.validate(), modifiers_pressed());
                 if action == policy::PendingAction::Deliver && !sent {
                     let flag = AtomicBool::new(false);
-                    write_clipboard("00123-中文", now.window as _, None, &flag).unwrap();
+                    write_clipboard("00123-中文", now.window as _, None, &flag, None).unwrap();
                     assert!(same_focus(t.focus));
                     let events = send_paste(t.terminal.unwrap_or(policy::PasteKeys::CtrlV));
                     sent = true;

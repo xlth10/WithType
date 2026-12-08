@@ -35,6 +35,10 @@ extern "C" {
         value_callbacks: *const c_void,
     ) -> CF;
     fn CFRelease(value: CF);
+    fn CFArrayGetCount(array: CF) -> isize;
+    fn CFArrayGetValueAtIndex(array: CF, index: isize) -> CF;
+    fn CFDictionaryGetValue(dictionary: CF, key: CF) -> CF;
+    fn CFNumberGetValue(number: CF, kind: isize, value: *mut i32) -> u8;
     fn CFEqual(a: CF, b: CF) -> u8;
     fn CFGetTypeID(value: CF) -> usize;
     fn CFStringGetTypeID() -> usize;
@@ -55,6 +59,12 @@ extern "C" {
     fn AXIsProcessTrusted() -> u8;
     fn AXIsProcessTrustedWithOptions(options: CF) -> u8;
     fn AXUIElementCreateSystemWide() -> CF;
+    fn AXUIElementCreateApplication(pid: i32) -> CF;
+    static kCGWindowOwnerPID: CF;
+    static kCGWindowLayer: CF;
+    static kCGWindowBounds: CF;
+    fn CGWindowListCopyWindowInfo(options: u32, relative_to: u32) -> CF;
+    fn CGRectMakeWithDictionaryRepresentation(dictionary: CF, rect: *mut WindowFrame) -> bool;
     fn AXUIElementCopyAttributeValue(element: CF, name: CF, value: *mut CF) -> i32;
     fn AXUIElementIsAttributeSettable(element: CF, name: CF, settable: *mut u8) -> i32;
     fn AXUIElementSetMessagingTimeout(element: CF, timeout: f32) -> i32;
@@ -674,6 +684,98 @@ pub(super) fn deliver(
     });
     Ok(result)
 }
+#[repr(C)]
+#[derive(Default)]
+struct WindowFrame {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl WindowFrame {
+    fn rect(self) -> Option<crate::floating::DesktopRect> {
+        (self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width > 0.0
+            && self.height > 0.0)
+            .then_some(crate::floating::DesktopRect {
+                x: self.x,
+                y: self.y,
+                width: self.width,
+                height: self.height,
+            })
+    }
+}
+
+fn ax_focused_window(pid: i32) -> Option<crate::floating::DesktopRect> {
+    let app = Object::own(unsafe { AXUIElementCreateApplication(pid) })?;
+    unsafe { AXUIElementSetMessagingTimeout(app.0, 0.08) };
+    let window = app.attr("AXFocusedWindow")?;
+    unsafe { AXUIElementSetMessagingTimeout(window.0, 0.08) };
+    let position = window.attr("AXPosition")?;
+    let size = window.attr("AXSize")?;
+    let mut origin = [0.0f64; 2];
+    let mut extent = [0.0f64; 2];
+    if unsafe { AXValueGetValue(position.0, 1, origin.as_mut_ptr().cast()) } == 0
+        || unsafe { AXValueGetValue(size.0, 2, extent.as_mut_ptr().cast()) } == 0
+    {
+        return None;
+    }
+    WindowFrame {
+        x: origin[0],
+        y: origin[1],
+        width: extent[0],
+        height: extent[1],
+    }
+    .rect()
+}
+
+/// AX and Quartz window bounds are in top-left desktop points. Only geometry is read.
+pub(crate) fn foreground_frame() -> Option<crate::floating::DesktopRect> {
+    let pid: i32 = unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let app: *mut AnyObject = msg_send![workspace, frontmostApplication];
+        if app.is_null() {
+            return None;
+        }
+        msg_send![app, processIdentifier]
+    };
+    if pid <= 0 {
+        return None;
+    }
+    if pid as u32 != std::process::id() && learning_permission_granted() {
+        if let Some(frame) = ax_focused_window(pid) {
+            return Some(frame);
+        }
+    }
+    // On-screen windows in front-to-back order, excluding desktop elements.
+    let list = Object::own(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) })?;
+    let number = |entry, key| {
+        let raw = unsafe { CFDictionaryGetValue(entry, key) };
+        let mut value: i32 = 0;
+        (!raw.is_null() && unsafe { CFNumberGetValue(raw, 3, &mut value) } != 0).then_some(value)
+    };
+    (0..unsafe { CFArrayGetCount(list.0) }).find_map(|index| {
+        let entry = unsafe { CFArrayGetValueAtIndex(list.0, index) };
+        if number(entry, unsafe { kCGWindowOwnerPID }) != Some(pid)
+            || number(entry, unsafe { kCGWindowLayer }) != Some(0)
+        {
+            return None;
+        }
+        let bounds = unsafe { CFDictionaryGetValue(entry, kCGWindowBounds) };
+        let mut frame = WindowFrame::default();
+        if bounds.is_null()
+            || !unsafe { CGRectMakeWithDictionaryRepresentation(bounds, &mut frame) }
+        {
+            return None;
+        }
+        frame.rect()
+    })
+}
+
 pub(super) fn caret() -> Option<crate::card_position::Rect> {
     None
 }

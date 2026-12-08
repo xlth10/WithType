@@ -226,6 +226,7 @@ struct QuickPhraseState {
 struct FloatingContext {
     monitor: Option<tauri::Monitor>,
     overlay_state: Option<OverlayState>,
+    primed_monitor: Option<(String, (f64, f64))>,
 }
 impl FloatingContext {
     fn can_show_learning(&self) -> bool {
@@ -256,34 +257,121 @@ fn cursor_monitor(window: &tauri::WebviewWindow) -> Option<tauri::Monitor> {
     window
         .cursor_position()
         .ok()
-        .and_then(|point| window.monitor_from_point(point.x, point.y).ok().flatten())
+        .and_then(|point| {
+            #[cfg(target_os = "macos")]
+            let point =
+                point.to_logical::<f64>(window.primary_monitor().ok().flatten()?.scale_factor());
+            window.monitor_from_point(point.x, point.y).ok().flatten()
+        })
         .or_else(|| window.primary_monitor().ok().flatten())
         .or_else(|| window.current_monitor().ok().flatten())
+}
+
+fn same_monitor(left: &tauri::Monitor, right: &tauri::Monitor) -> bool {
+    left.position() == right.position() && left.name() == right.name()
+}
+
+fn foreground_monitor(
+    window: &tauri::WebviewWindow,
+    monitors: &[tauri::Monitor],
+) -> Option<tauri::Monitor> {
+    #[cfg(windows)]
+    {
+        let _ = monitors;
+        let (x, y) = delivery::foreground_monitor_point()?;
+        return window.monitor_from_point(x, y).ok().flatten();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        let frame = delivery::foreground_frame()?;
+        let index = floating::most_overlapping(
+            frame,
+            monitors.iter().map(|monitor| {
+                // Quartz desktop frames and monitor origins must share logical points.
+                let scale = monitor.scale_factor();
+                let position = monitor.position().to_logical::<f64>(scale);
+                let size = monitor.size().to_logical::<f64>(scale);
+                floating::DesktopRect {
+                    x: position.x,
+                    y: position.y,
+                    width: size.width,
+                    height: size.height,
+                }
+            }),
+        )?;
+        return monitors.get(index).cloned();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (window, monitors);
+        None
+    }
 }
 
 fn floating_monitor(
     app: &AppHandle,
     window: &tauri::WebviewWindow,
     new_session: bool,
+    preferred_point: Option<(f64, f64)>,
 ) -> Option<tauri::Monitor> {
     let state = app.state::<FloatingContextState>();
-    let mut context = state.0.lock().ok()?;
-    // Resolve on entry, retain throughout recording and processing. Moving the
-    // pointer during an upload must not move the HUD or the resulting card.
     let monitors = window.available_monitors().ok().unwrap_or_default();
-    let retained = context.monitor.as_ref().and_then(|old| {
-        monitors
-            .iter()
-            .find(|item| item.position() == old.position() && item.name() == old.name())
-            .cloned()
+    let previous = state.0.lock().ok()?.monitor.clone();
+    // Resolve on entry, retain throughout recording and processing. A display
+    // removed during a session is the only reason to choose another screen.
+    let retained = previous.as_ref().and_then(|old| {
+        if monitors.is_empty() {
+            Some(old.clone())
+        } else {
+            monitors
+                .iter()
+                .find(|item| same_monitor(item, old))
+                .cloned()
+        }
     });
-    let monitor = if new_session {
-        cursor_monitor(window)
-    } else {
-        retained.or_else(|| cursor_monitor(window))
-    };
-    context.monitor = monitor.clone();
+    let monitor = if new_session { None } else { retained }
+        .or_else(|| {
+            preferred_point.and_then(|(x, y)| window.monitor_from_point(x, y).ok().flatten())
+        })
+        .or_else(|| foreground_monitor(window, &monitors))
+        .or_else(|| cursor_monitor(window));
+    state.0.lock().ok()?.monitor = monitor.clone();
     monitor
+}
+
+fn restore_overlay_geometry(app: &AppHandle, window: &tauri::WebviewWindow) -> Result<(), String> {
+    let context = app.state::<FloatingContextState>();
+    let active = context
+        .0
+        .lock()
+        .map_err(|error| error.to_string())?
+        .overlay_state
+        .as_ref()
+        .is_some_and(|state| state.state != "idle");
+    if active {
+        if let Some(monitor) = floating_monitor(app, window, false, None) {
+            place_floating(window, &monitor, floating::Surface::Hud)?;
+        }
+    }
+    Ok(())
+}
+
+fn move_floating(
+    window: &tauri::WebviewWindow,
+    geometry: floating::Geometry,
+    scale: f64,
+) -> tauri::Result<()> {
+    let physical = PhysicalPosition::new(geometry.x, geometry.y);
+    // AppKit converts physical positions using the window's current backing
+    // scale. Pass the destination's points explicitly when crossing screens.
+    #[cfg(target_os = "macos")]
+    return window.set_position(physical.to_logical::<f64>(scale));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = scale;
+        window.set_position(physical)
+    }
 }
 
 fn place_floating(
@@ -291,20 +379,29 @@ fn place_floating(
     monitor: &tauri::Monitor,
     surface: floating::Surface,
 ) -> Result<(), String> {
-    let work = monitor.work_area();
-    let area = floating::WorkArea {
-        x: work.position.x,
-        y: work.position.y,
-        width: work.size.width,
-        height: work.size.height,
-        scale: monitor.scale_factor(),
+    let to_area = |monitor: &tauri::Monitor| {
+        let work = monitor.work_area();
+        floating::WorkArea {
+            x: work.position.x,
+            y: work.position.y,
+            width: work.size.width,
+            height: work.size.height,
+            scale: monitor.scale_factor(),
+        }
     };
+    let initial = to_area(monitor);
+    move_floating(window, floating::geometry(initial, surface), initial.scale)
+        .map_err(|error| error.to_string())?;
+    // The OS can change the backing scale after the move. Use the fresh work
+    // area when it confirms the destination. Hidden or asynchronously moved
+    // windows can still report the previous screen, so retain the target then.
+    let current = window.current_monitor().ok().flatten();
+    let monitor = current
+        .as_ref()
+        .filter(|current| same_monitor(current, monitor))
+        .unwrap_or(monitor);
+    let area = to_area(monitor);
     let mut geometry = floating::geometry(area, surface);
-    // Moving first lets Windows change monitor DPI; the explicit target physical
-    // size then overrides the automatic WM_DPICHANGED suggested rectangle.
-    window
-        .set_position(PhysicalPosition::new(geometry.x, geometry.y))
-        .map_err(|e| e.to_string())?;
     // Preserve the 1060×720 logical WebView content area when it fits. Native
     // borders are additional space; only shrink content when the total window
     // would exceed the target work area (e.g. a high-DPI laptop).
@@ -327,29 +424,22 @@ fn place_floating(
         floating::Surface::Hud => None,
     };
     if let Some((min_width, min_height)) = minimum {
-        let scale = monitor.scale_factor();
+        let size = PhysicalSize::new(
+            ((min_width * area.scale).round() as u32).min(width),
+            ((min_height * area.scale).round() as u32).min(height),
+        );
+        #[cfg(target_os = "macos")]
+        let size = size.to_logical::<f64>(area.scale);
         window
-            .set_min_size(Some(PhysicalSize::new(
-                ((min_width * scale).round() as u32).min(width),
-                ((min_height * scale).round() as u32).min(height),
-            )))
-            .map_err(|e| e.to_string())?;
+            .set_min_size(Some(size))
+            .map_err(|error| error.to_string())?;
     }
-    window
-        .set_size(PhysicalSize::new(width, height))
-        .map_err(|e| e.to_string())?;
-    window
-        .set_position(PhysicalPosition::new(geometry.x, geometry.y))
-        .map_err(|e| e.to_string())?;
-    debug_log(&format!(
-        "floating: work=({},{}) {}x{} scale={} -> {:?}",
-        work.position.x,
-        work.position.y,
-        work.size.width,
-        work.size.height,
-        monitor.scale_factor(),
-        geometry
-    ));
+    let size = PhysicalSize::new(width, height);
+    #[cfg(target_os = "macos")]
+    let size = size.to_logical::<f64>(area.scale);
+    window.set_size(size).map_err(|error| error.to_string())?;
+    move_floating(window, geometry, area.scale).map_err(|error| error.to_string())?;
+    debug_log(&format!("floating: work={area:?} -> {geometry:?}"));
     Ok(())
 }
 
@@ -1437,7 +1527,10 @@ fn set_shortcut_capture_active(app: AppHandle, active: bool) {
 fn set_interaction_active(app: AppHandle, active: bool, waiting: Option<bool>) -> Result<(), String> {
     let state = app.state::<InteractionActiveState>();
     let previous = state.can_cancel();
-    state.capturing.store(active, Ordering::SeqCst);
+    let was_capturing = state.capturing.swap(active, Ordering::SeqCst);
+    if active && !was_capturing {
+        audio::interrupt_mic_test(&app);
+    }
     state.waiting.store(waiting.unwrap_or(false), Ordering::SeqCst);
     let can_cancel = state.can_cancel();
     if previous == can_cancel {
@@ -1611,6 +1704,7 @@ fn set_overlay_state(
     intent: Option<String>,
     phase: Option<String>,
     countdown: Option<u32>,
+    input_token: Option<String>,
 ) -> Result<(), String> {
     let mut payload = OverlayState {
         state: state.clone(),
@@ -1619,7 +1713,7 @@ fn set_overlay_state(
         countdown,
         revision: 0,
     };
-    let new_session = {
+    let (new_session, preferred_point) = {
         let context = app.state::<FloatingContextState>();
         let mut context = context.0.lock().map_err(|e| e.to_string())?;
         if state == "learned" && !context.can_show_learning() {
@@ -1636,11 +1730,18 @@ fn set_overlay_state(
             .as_ref()
             .map_or(1, |previous| previous.revision + 1);
         context.overlay_state = Some(payload.clone());
-        fresh
+        let preferred_point = if fresh && state == "recording"
+            && context.primed_monitor.as_ref().is_some_and(|(token, _)| Some(token) == input_token.as_ref())
+        {
+            context.primed_monitor.take().map(|(_, point)| point)
+        } else {
+            None
+        };
+        (fresh, preferred_point)
     };
     if let Some(window) = app.get_webview_window("overlay") {
         if state != "idle" {
-            if let Some(monitor) = floating_monitor(&app, &window, new_session) {
+            if let Some(monitor) = floating_monitor(&app, &window, new_session, preferred_point) {
                 place_floating(&window, &monitor, floating::Surface::Hud)?;
             }
             window
@@ -1821,6 +1922,7 @@ pub fn run() {
                 match window.label() {
                     "main" => {
                         api.prevent_close();
+                        audio::interrupt_mic_test(window.app_handle());
                         let _ = window.hide();
                     }
                     "answer" => {
@@ -1986,6 +2088,9 @@ pub fn run() {
             background::request_voice_action,
             background::recover_voice_controller,
             audio::list_audio_devices,
+            audio::start_mic_test,
+            audio::stop_mic_test,
+            audio::cancel_mic_test,
             audio::list_recoverable_audio,
             audio::start_audio_session,
             audio::stop_audio_session,

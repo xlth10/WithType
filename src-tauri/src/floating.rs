@@ -160,3 +160,67 @@ mod tests {
         }
     }
 }
+
+/// A desktop rectangle in the platform's shared coordinate space.
+#[derive(Clone, Copy, Debug)]
+pub struct DesktopRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl DesktopRect {
+    pub fn intersection(self, other: Self) -> f64 {
+        let width = (self.x + self.width).min(other.x + other.width) - self.x.max(other.x);
+        let height = (self.y + self.height).min(other.y + other.height) - self.y.max(other.y);
+        width.max(0.0) * height.max(0.0)
+    }
+}
+
+pub fn most_overlapping(
+    frame: DesktopRect,
+    screens: impl IntoIterator<Item = DesktopRect>,
+) -> Option<usize> {
+    screens
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, screen)| {
+            let area = frame.intersection(screen);
+            (area > 0.0).then_some((index, area))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(index, _)| index)
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    #[test]
+    fn selects_largest_logical_overlap_across_negative_origin() {
+        let left = DesktopRect {
+            x: -1920.0,
+            y: -240.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let retina = DesktopRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1512.0,
+            height: 982.0,
+        };
+        let frame = DesktopRect {
+            x: -400.0,
+            y: 80.0,
+            width: 620.0,
+            height: 400.0,
+        };
+        assert_eq!(most_overlapping(frame, [retina, left]), Some(1));
+        assert_eq!(
+            most_overlapping(DesktopRect { y: 2000.0, ..frame }, [retina, left]),
+            None
+        );
+    }
+}

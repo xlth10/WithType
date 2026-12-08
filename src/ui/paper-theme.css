@@ -486,3 +486,16 @@ button:focus-visible, a:focus-visible, summary:focus-visible,
   * { scrollbar-color: #626454 transparent; }
   *::-webkit-scrollbar-thumb { background: #626454; }
 }
+
+.microphone-settings { display: grid; align-content: start; gap: 12px; min-width: 0; }
+.mic-test { display: grid; gap: 7px; }
+.mic-test-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.mic-test small, .mic-test-countdown { color: var(--muted); font-size: 12px; }
+.mic-test-countdown { font-variant-numeric: tabular-nums; }
+.mic-test-meter { position: relative; height: 10px; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-control); background: var(--sidebar); }
+.mic-test-range { position: absolute; inset: 0 10% 0 36.67%; background: color-mix(in srgb, var(--accent) 28%, transparent); border-inline: 1px solid var(--ink); z-index: 3; pointer-events: none; }
+.mic-test-fill { display: block; position: relative; z-index: 2; height: 100%; background: var(--accent); transition: width 100ms linear; }
+.mic-test-fill[data-clipping="true"] { background: var(--ink); }
+.mic-test-result { margin: 0; padding: 9px 11px; font-size: 13px; line-height: 1.55; color: var(--ink); background: var(--sidebar); border: 1px solid var(--line-strong); border-radius: var(--radius-control); }
+.mic-test-passed { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+@media (prefers-reduced-motion: reduce) { .mic-test-fill { transition: none; } }

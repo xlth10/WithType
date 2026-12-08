@@ -42,6 +42,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit, listen } from "@tauri-apps/api/event";
+import { MicTest } from "./components/MicTest.jsx";
 import { MacPermissions } from "./components/MacPermissions.jsx";
 import { connectOverlay, OVERLAY_DISMISS_DELAYS } from "./voice/overlaySync.js";
 
@@ -438,7 +439,10 @@ function SpeechSettings({
             <Field label="服务地址" hint="通常填写到 /v1，具体以服务说明为准。"><input value={settings.asrEndpoint} onChange={(e) => setSettings((current) => ({ ...current, asrEndpoint: e.target.value }))} /></Field>
             <Field label="模型名称"><input value={settings.asrModel} onChange={(e) => setSettings((current) => ({ ...current, asrModel: e.target.value }))} /></Field>
           </>}
-          <Field label="麦克风" hint="默认设备跟随系统设置。设备断开时保留已录内容。"><select value={settings.audioDeviceId || ""} disabled={!isTauri()} onChange={(e) => setSettings((current) => ({ ...current, audioDeviceId: e.target.value }))}><option value="">系统默认麦克风</option>{devices.map((device) => <option key={device.id} value={device.id}>{device.name}{device.isDefault ? "（当前默认）" : ""}</option>)}</select></Field>
+          <div className="microphone-settings">
+            <Field label="麦克风" hint="默认设备跟随系统设置。设备断开时保留已录内容。"><select value={settings.audioDeviceId || ""} disabled={!isTauri()} onChange={(e) => setSettings((current) => ({ ...current, audioDeviceId: e.target.value }))}><option value="">系统默认麦克风</option>{devices.map((device) => <option key={device.id} value={device.id}>{device.name}{device.isDefault ? "（当前默认）" : ""}</option>)}</select></Field>
+            <MicTest key={JSON.stringify([settings.audioDeviceId, settings.asrProvider])} deviceId={settings.audioDeviceId || null} apple={apple} disabled={!isTauri()} />
+          </div>
           {!apple && !local && <Field label="API 密钥" hint="已有密钥时留空即可；替换密钥后点击保存。"><div className="input-with-icon"><Key size={18} /><input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="已有密钥可留空" /></div></Field>}
         </div>
 
@@ -2373,7 +2377,7 @@ export function App({ onWelcomeChange, onReplayEntrance, onEntranceUnavailable }
     if (!isTauri() || windowLabel !== "main") return;
     // intent 与 phase 一起发给悬浮窗：只发状态串的话，用户分不清这次是口述还是命令、
     // 也分不清「正在识别」和「正在整理文字」。
-    desktopInvoke("set_overlay_state", { state, intent, phase, countdown }, true)
+    desktopInvoke("set_overlay_state", { state, intent, phase, countdown, inputToken: activeSnapshotRef.current?.inputToken }, true)
       .catch((error) => notify(`录音浮窗显示失败：${describeError(error)}`, false));
   }, [state, intent, phase, countdown, windowLabel]);
 

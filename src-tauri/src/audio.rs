@@ -217,30 +217,40 @@ fn voice_range(detector: &sherpa_onnx::VoiceActivityDetector, samples: &[f32]) -
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+enum VadInput {
+    Padded(std::ops::Range<usize>),
+    Fallback,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn vad_input(samples: &[f32], detector: &sherpa_onnx::VoiceActivityDetector) -> Option<VadInput> {
+    if let Some(span) = voice_range(detector, samples) {
+        return Some(VadInput::Padded(span));
+    }
+    if is_silent(samples) {
+        return None;
+    }
+    // A short or quiet word may fall below Silero's confidence threshold.
+    // Require 6 ms of signal in a 40 ms window so isolated taps still fail.
+    let window = OUTPUT_RATE as usize / 25;
+    let minimum_signal = OUTPUT_RATE as usize * 6 / 1000;
+    samples
+        .chunks(window)
+        .any(|chunk| voiced_sample_count(chunk) >= minimum_signal)
+        .then_some(VadInput::Fallback)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn gated_asr_wav(
     samples: &[f32],
     apple: bool,
     detector: Option<&sherpa_onnx::VoiceActivityDetector>,
 ) -> Result<Option<Vec<u8>>, String> {
     if let Some(detector) = detector {
-        if let Some(span) = voice_range(detector, samples) {
-            return wav_bytes(&samples[span]).map(Some);
-        }
-        if is_silent(samples) {
-            return Ok(None);
-        }
-        // A quiet or very short word can fall below Silero's confidence threshold.
-        // Require 6 ms of signal in a 40 ms window so isolated taps still fail.
-        let window = OUTPUT_RATE as usize / 25;
-        let minimum_signal = OUTPUT_RATE as usize * 6 / 1000;
-        if !samples.chunks(window).any(|chunk| {
-            chunk
-                .iter()
-                .filter(|sample| sample.abs() > SILENCE_FLOOR)
-                .count()
-                >= minimum_signal
-        }) {
-            return Ok(None);
+        match vad_input(samples, detector) {
+            Some(VadInput::Padded(span)) => return wav_bytes(&samples[span]).map(Some),
+            Some(VadInput::Fallback) => {}
+            None => return Ok(None),
         }
     }
     asr_wav_bytes(samples, apple).map(Some)
@@ -323,12 +333,16 @@ pub(crate) fn is_silent(samples: &[f32]) -> bool {
     if samples.is_empty() {
         return true;
     }
-    let voiced = samples
-        .iter()
-        .filter(|sample| sample.abs() > SILENCE_FLOOR)
-        .count();
-    (voiced as f32 / samples.len() as f32) < SILENCE_VOICED_FRACTION
+    (voiced_sample_count(samples) as f32 / samples.len() as f32) < SILENCE_VOICED_FRACTION
 }
+
+fn voiced_sample_count(samples: &[f32]) -> usize {
+    samples.iter().filter(|sample| sample.abs() > SILENCE_FLOOR).count()
+}
+
+const MIN_RECORDING_SAMPLES: usize = OUTPUT_RATE as usize * 3 / 10;
+mod mic_test;
+use mic_test::MicTestResult;
 
 fn join_transcripts(parts: &[String]) -> String {
     let mut result = String::new();
@@ -375,7 +389,9 @@ fn recognition_end(samples: &[f32], start: usize, apple: bool, finishing: bool) 
 mod platform {
     use super::{
         finish_transcription, gated_asr_wav, is_silent, join_transcripts,
-        recognizable_tail, recognition_end, Resampler, OUTPUT_RATE,
+        recognizable_tail, recognition_end, vad_input, Resampler, OUTPUT_RATE,
+        MIN_RECORDING_SAMPLES,
+        MicTestResult, mic_test::{Level, Clipping, MAX_TEST_DURATION},
     };
     use cpal::{
         traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -898,6 +914,7 @@ mod platform {
     struct Store {
         active: Option<Active>,
         stopping: HashMap<String, Arc<AtomicBool>>,
+        mic_test: Option<MicTest>,
         interrupted: HashSet<String>,
     }
     static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
@@ -1015,6 +1032,278 @@ mod platform {
                 None,
             )
             .map_err(|e| format!("无法启动麦克风：{e}"))
+    }
+
+    struct InputCapture {
+        source_rate: u32,
+        channels: usize,
+        stream: cpal::Stream,
+        rx: mpsc::Receiver<Vec<f32>>,
+        fault: Arc<Mutex<Option<String>>>,
+        probe: Arc<CaptureProbeAtoms>,
+    }
+
+    fn open_input(device_id: Option<String>) -> Result<InputCapture, String> {
+        let host = cpal::default_host();
+        let device = match device_id.filter(|id| !id.is_empty()) {
+            Some(id) => {
+                let parsed = id.parse().map_err(|e| format!("麦克风 ID 无效：{e}"))?;
+                host.device_by_id(&parsed).ok_or("所选麦克风已断开")?
+            }
+            None => host.default_input_device().ok_or("未找到默认麦克风")?,
+        };
+        let supported = device
+            .default_input_config()
+            .map_err(|e| format!("无法获取麦克风格式：{e}"))?;
+        let source_rate = supported.sample_rate();
+        let channels = supported.channels() as usize;
+        let format = supported.sample_format();
+        let config = supported.into();
+        let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(32);
+        let fault = Arc::new(Mutex::new(None));
+        let probe = Arc::new(CaptureProbeAtoms::default());
+        let stream = match format {
+            SampleFormat::F32 => {
+                build_stream::<f32>(&device, &config, channels, tx, fault.clone(), probe.clone())?
+            }
+            SampleFormat::I16 => {
+                build_stream::<i16>(&device, &config, channels, tx, fault.clone(), probe.clone())?
+            }
+            SampleFormat::U16 => {
+                build_stream::<u16>(&device, &config, channels, tx, fault.clone(), probe.clone())?
+            }
+            SampleFormat::I32 => {
+                build_stream::<i32>(&device, &config, channels, tx, fault.clone(), probe.clone())?
+            }
+            other => return Err(format!("麦克风格式暂不支持：{other}")),
+        };
+        Ok(InputCapture {
+            source_rate,
+            channels,
+            stream,
+            rx,
+            fault,
+            probe,
+        })
+    }
+
+    struct MicTest {
+        id: String,
+        stream: Option<cpal::Stream>,
+        cancelled: Arc<AtomicBool>,
+        worker: Option<thread::JoinHandle<MicTestResult>>,
+    }
+
+    impl Drop for MicTest {
+        fn drop(&mut self) {
+            self.cancelled.store(true, Ordering::Release);
+            drop(self.stream.take());
+        }
+    }
+
+    // Invalidate pending start commands as well as streams that are already open.
+    static MIC_TEST_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+    fn discard_mic_test(app: &AppHandle, test_id: Option<&str>) {
+        if test_id.is_none() {
+            MIC_TEST_GENERATION.fetch_add(1, Ordering::AcqRel);
+        }
+        let dropped = store().lock().ok().and_then(|mut state| {
+            let test = state.mic_test.as_ref()?;
+            if test_id.is_some_and(|id| id != test.id) {
+                return None;
+            }
+            let id = test.id.clone();
+            // Drop under the capture lock before a new owner can open the device.
+            drop(state.mic_test.take());
+            Some(id)
+        });
+        if let Some(id) = dropped {
+            let _ = app.emit_to("main", "mic-test-cancelled", id);
+        }
+    }
+
+    pub fn interrupt_mic_test(app: &AppHandle) {
+        discard_mic_test(app, None);
+    }
+
+    #[tauri::command]
+    pub fn cancel_mic_test(app: AppHandle, test_id: String) {
+        discard_mic_test(&app, Some(&test_id));
+    }
+
+    #[tauri::command]
+    pub async fn start_mic_test(
+        app: AppHandle,
+        test_id: String,
+        device_id: Option<String>,
+        apple: bool,
+    ) -> Result<Option<MicTestResult>, String> {
+        let generation = MIC_TEST_GENERATION
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut state = store().lock().map_err(|error| error.to_string())?;
+            if generation != MIC_TEST_GENERATION.load(Ordering::Acquire)
+                || state.active.is_some()
+                || !state.stopping.is_empty()
+                || app
+                    .state::<crate::InteractionActiveState>()
+                    .capturing
+                    .load(Ordering::Acquire)
+            {
+                return Err("语音输入正在使用麦克风，请结束后再测试".into());
+            }
+            drop(state.mic_test.take());
+            let InputCapture {
+                source_rate,
+                channels,
+                stream,
+                rx,
+                fault,
+                ..
+            } = match open_input(device_id) {
+                Ok(input) => input,
+                Err(_) => return Ok(Some(MicTestResult::device_error())),
+            };
+            if stream.play().is_err() {
+                return Ok(Some(MicTestResult::device_error()));
+            }
+            if generation != MIC_TEST_GENERATION.load(Ordering::Acquire) {
+                return Err("麦克风测试已取消".into());
+            }
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let worker_cancelled = cancelled.clone();
+            let worker_id = test_id.clone();
+            let worker = thread::spawn(move || {
+                test_capture(
+                    app,
+                    worker_id,
+                    rx,
+                    (source_rate, channels),
+                    fault,
+                    worker_cancelled,
+                    apple,
+                )
+            });
+            state.mic_test = Some(MicTest {
+                id: test_id,
+                stream: Some(stream),
+                cancelled,
+                worker: Some(worker),
+            });
+            Ok(None)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    fn test_capture(
+        app: AppHandle,
+        test_id: String,
+        rx: mpsc::Receiver<Vec<f32>>,
+        format: (u32, usize),
+        fault: Arc<Mutex<Option<String>>>,
+        cancelled: Arc<AtomicBool>,
+        apple: bool,
+    ) -> MicTestResult {
+        let (source_rate, channels) = format;
+        let mut converter = Resampler::new(source_rate);
+        let mut clipping = Clipping::default();
+        let mut recent_clipping = Clipping::default();
+        let mut reported = 0;
+        let mut last_level = Instant::now();
+        let deadline = last_level + MAX_TEST_DURATION;
+        let mut failed = false;
+        while !cancelled.load(Ordering::Acquire) && Instant::now() < deadline {
+            if fault.lock().map_or(true, |slot| slot.is_some()) {
+                failed = true;
+                break;
+            }
+            let packet = match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(packet) => packet,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            clipping.add(&packet);
+            recent_clipping.add(&packet);
+            if converter.push_interleaved(&packet, channels).is_err() {
+                failed = true;
+                break;
+            }
+            if last_level.elapsed() >= Duration::from_millis(50) {
+                let level = Level::measure(&converter.output[reported..], recent_clipping);
+                let _ = app.emit_to(
+                    "main",
+                    "mic-test-level",
+                    MicLevelEvent {
+                        test_id: test_id.clone(),
+                        level,
+                    },
+                );
+                recent_clipping = Clipping::default();
+                reported = converter.output.len();
+                last_level = Instant::now();
+            }
+        }
+        // Hardware timeout and stream failures release the input even if the
+        // settings page is suspended. stop_mic_test can still retrieve the report.
+        if let Ok(mut state) = store().lock() {
+            if let Some(test) = state.mic_test.as_mut().filter(|test| test.id == test_id) {
+                drop(test.stream.take());
+            }
+        }
+        if cancelled.load(Ordering::Acquire)
+            || failed
+            || fault.lock().map_or(true, |slot| slot.is_some())
+        {
+            return MicTestResult::device_error();
+        }
+        let samples = converter.finish();
+        let accepted = samples.len() >= MIN_RECORDING_SAMPLES
+            && recognizable_tail(&samples, apple)
+            && crate::local_asr::voice_detector()
+                .as_ref()
+                .is_none_or(|detector| vad_input(&samples, detector).is_some());
+        MicTestResult::evaluate(&samples, clipping, accepted)
+    }
+
+    #[derive(Clone, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MicLevelEvent {
+        test_id: String,
+        #[serde(flatten)]
+        level: Level,
+    }
+
+    #[tauri::command]
+    pub async fn stop_mic_test(test_id: String) -> Result<MicTestResult, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let worker = {
+                let mut state = store().lock().map_err(|error| error.to_string())?;
+                let test = state
+                    .mic_test
+                    .as_mut()
+                    .filter(|test| test.id == test_id)
+                    .ok_or("麦克风测试已结束")?;
+                drop(test.stream.take());
+                // Keep the slot cancellable while the worker evaluates the samples.
+                test.worker.take().ok_or("正在读取麦克风测试结果")?
+            };
+            let result = worker.join().map_err(|_| "麦克风测试未能完成".to_string());
+            if let Ok(mut state) = store().lock() {
+                if state
+                    .mic_test
+                    .as_ref()
+                    .is_some_and(|test| test.id == test_id)
+                {
+                    drop(state.mic_test.take());
+                }
+            }
+            result
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     async fn run_asr_job<F>(
@@ -1391,39 +1680,12 @@ mod platform {
         // Recheck after acquiring capture ownership: recovery may have run between the two locks.
         crate::background::require_task(&app, &session_id)?;
         let spool = session_path(&app, &session_id)?;
-        let host = cpal::default_host();
-        let device = match device_id.filter(|id| !id.is_empty()) {
-            Some(id) => {
-                let parsed = id.parse().map_err(|e| format!("麦克风 ID 无效：{e}"))?;
-                host.device_by_id(&parsed).ok_or("所选麦克风已断开")?
-            }
-            None => host.default_input_device().ok_or("未找到默认麦克风")?,
-        };
-        let supported = device
-            .default_input_config()
-            .map_err(|e| format!("无法获取麦克风格式：{e}"))?;
-        let source_rate = supported.sample_rate();
-        let channels = supported.channels() as usize;
-        let format = supported.sample_format();
-        let config = supported.into();
-        let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(32);
-        let fault = Arc::new(Mutex::new(None));
-        let probe = Arc::new(CaptureProbeAtoms::default());
-        let stream = match format {
-            SampleFormat::F32 => {
-                build_stream::<f32>(&device, &config, channels, tx, fault.clone(), probe.clone())?
-            }
-            SampleFormat::I16 => {
-                build_stream::<i16>(&device, &config, channels, tx, fault.clone(), probe.clone())?
-            }
-            SampleFormat::U16 => {
-                build_stream::<u16>(&device, &config, channels, tx, fault.clone(), probe.clone())?
-            }
-            SampleFormat::I32 => {
-                build_stream::<i32>(&device, &config, channels, tx, fault.clone(), probe.clone())?
-            }
-            other => return Err(format!("麦克风格式暂不支持：{other}")),
-        };
+        if let Some(test) = state.mic_test.take() {
+            let test_id = test.id.clone();
+            drop(test);
+            let _ = app.emit_to("main", "mic-test-cancelled", test_id);
+        }
+        let InputCapture { source_rate, channels, stream, rx, fault, probe } = open_input(device_id)?;
         fs::create_dir(&spool).map_err(|e| format!("无法创建录音暂存：{e}"))?;
         // 意图写进 spool：应用重启后 list_recoverable_audio 靠它恢复这条录音的路径。
         // 写失败不阻断录音——丢了它恢复时按听写处理，只是路径可能不对。
@@ -1538,7 +1800,7 @@ mod platform {
             asr_ms,
             diagnostics,
         } = outcome?;
-        if samples.len() < (OUTPUT_RATE as usize * 3 / 10) {
+        if samples.len() < MIN_RECORDING_SAMPLES {
             // 这条早返回过去只说「录音太短」，把采集侧的真实原因整条吞掉：
             // device_error 在下面几行才读，永远读不到。诊断现在随结果一起过来，
             // 直接并进消息里，前端就能看到「是设备没供数、还是空缓冲、还是按太快」。
@@ -1904,6 +2166,21 @@ mod platform {
     pub fn cancel_audio_session(_session_id: String) -> Result<(), String> {
         Ok(())
     }
+    pub fn interrupt_mic_test(_app: &AppHandle) {}
+
+    #[tauri::command]
+    pub fn cancel_mic_test(_test_id: String) {}
+
+    #[tauri::command]
+    pub fn start_mic_test(_test_id: String, _device_id: Option<String>, _apple: bool) -> Option<super::MicTestResult> {
+        Some(super::MicTestResult::device_error())
+    }
+
+    #[tauri::command]
+    pub fn stop_mic_test(_test_id: String) -> super::MicTestResult {
+        super::MicTestResult::device_error()
+    }
+
     pub fn interrupt_sessions(_app: AppHandle, _task_ids: &[String]) {}
     #[tauri::command]
     pub fn release_native_audio(_session_id: String) -> Result<(), String> {

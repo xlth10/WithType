@@ -214,11 +214,17 @@ pub fn capture_phrase(id: &str) -> Result<(), String> {
 
 // The native action queues this before its renderer event, without waiting for
 // UIA. The one-use token may only be adopted by a registered voice task.
-pub fn prime(id: &str, include_selection: bool) {
-    #[cfg(any(windows, target_os = "macos"))]
-    platform::prime(id.to_owned(), token(id), include_selection);
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = (id, include_selection);
+pub fn prime(id: &str, include_selection: bool) -> Option<(f64, f64)> {
+    #[cfg(windows)]
+    return platform::prime(id.to_owned(), token(id), include_selection);
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "macos")]
+        platform::prime(id.to_owned(), token(id), include_selection);
+        #[cfg(not(target_os = "macos"))]
+        let _ = (id, include_selection);
+        None
+    }
 }
 
 pub fn capture_target(
@@ -278,6 +284,11 @@ pub fn deliver(
             .or_else(|e| Ok(Delivery::retained(format!("复制失败，结果已保留：{e}"))))
     }
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) use platform::foreground_frame;
+#[cfg(windows)]
+pub(crate) use platform::foreground_monitor_point;
 
 pub fn caret() -> Option<crate::card_position::Rect> {
     #[cfg(any(windows, target_os = "macos"))]

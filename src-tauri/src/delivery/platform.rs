@@ -705,14 +705,20 @@ fn worker() -> Result<&'static SyncSender<Request>, String> {
         .as_ref()
         .map_err(Clone::clone)
 }
-pub(super) fn prime(id: String, flag: Arc<AtomicBool>, include_selection: bool) {
+pub(super) fn prime(
+    id: String,
+    flag: Arc<AtomicBool>,
+    include_selection: bool,
+) -> Option<(f64, f64)> {
     let created = Instant::now();
+    let start = focus();
+    let monitor = start.and_then(|focus| monitor_point_for_window(focus.window as _));
     let request = Request::Capture {
         id: id.clone(),
         flag,
         expires: created + CAPTURE_BUDGET,
         clipboard_seq: unsafe { GetClipboardSequenceNumber() },
-        start: focus(),
+        start,
         created,
         include_selection,
         allow_terminal: false,
@@ -728,6 +734,7 @@ pub(super) fn prime(id: String, flag: Arc<AtomicBool>, include_selection: bool) 
     {
         record(&id, "prime", Reason::CaptureBusy, 0, 0);
     }
+    monitor
 }
 
 pub(super) fn capture(
@@ -826,6 +833,64 @@ pub(super) fn deliver(
         }
     }
 }
+pub(crate) fn foreground_monitor_point() -> Option<(f64, f64)> {
+    monitor_point_for_window(unsafe { GetForegroundWindow() })
+}
+
+fn monitor_point_for_window(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<(f64, f64)> {
+    use windows_sys::Win32::{
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        },
+        UI::WindowsAndMessaging::{GetDesktopWindow, GetShellWindow, IsIconic, IsWindowVisible},
+    };
+    unsafe {
+        if hwnd.is_null()
+            || hwnd == GetDesktopWindow()
+            || hwnd == GetShellWindow()
+            || IsWindowVisible(hwnd) == 0
+            || IsIconic(hwnd) != 0
+        {
+            return None;
+        }
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        if [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+        ]
+        .iter()
+        .any(|name| {
+            class[..len.max(0) as usize]
+                .iter()
+                .copied()
+                .eq(name.encode_utf16())
+        }) {
+            return None;
+        }
+        // The native caret is already in per-monitor physical coordinates. Avoid
+        // blocking a shortcut on a cross-process UI Automation request.
+        if GetForegroundWindow() == hwnd {
+            if let Some(caret) = system_caret().filter(|_| GetForegroundWindow() == hwnd) {
+                return Some((f64::from(caret.x), f64::from(caret.y)));
+            }
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let rect = info.rcMonitor;
+        Some((
+            (f64::from(rect.left) + f64::from(rect.right)) / 2.0,
+            (f64::from(rect.top) + f64::from(rect.bottom)) / 2.0,
+        ))
+    }
+}
+
 pub(super) fn caret() -> Option<Rect> {
     let fallback = system_caret();
     let (tx, rx) = mpsc::channel();

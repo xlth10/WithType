@@ -250,12 +250,15 @@ pub fn dispatch(app: &AppHandle, action: &str, text: Option<String>) -> Result<(
     {
         return Err("待输入的文字过长".into());
     }
+    if action.starts_with("toggle-") {
+        crate::audio::interrupt_mic_test(app);
+    }
     let supervisor = app.state::<Supervisor>();
     let command = {
         let mut s = supervisor.state.lock().map_err(|e| e.to_string())?;
         if action == "cancel-recording" && s.phase != Phase::Ready {
             drop(s);
-            let _ = crate::set_overlay_state(app.clone(), "idle".into(), None, None, None);
+            let _ = crate::set_overlay_state(app.clone(), "idle".into(), None, None, None, None);
             return Ok(());
         }
         let generation = s.generation;
@@ -280,7 +283,11 @@ pub fn dispatch(app: &AppHandle, action: &str, text: Option<String>) -> Result<(
             .load(std::sync::atomic::Ordering::SeqCst)
     {
         let input_token = format!("input-{}-{}", command.generation, command.id);
-        crate::delivery::prime(&input_token, action == "toggle-ask");
+        if let Some(point) = crate::delivery::prime(&input_token, action == "toggle-ask") {
+            if let Ok(mut floating) = app.state::<crate::FloatingContextState>().0.lock() {
+                floating.primed_monitor = Some((input_token.clone(), point));
+            }
+        }
         command.input_token = Some(input_token);
     }
     app.emit_to("main", "voice-action", command)
@@ -294,6 +301,7 @@ pub fn trigger(app: &AppHandle, action: &str) {
             "error".into(),
             None,
             Some("background-unavailable".into()),
+            None,
             None,
         );
         eprintln!("WithType background: {message}");
@@ -309,6 +317,7 @@ pub fn request_voice_action(
 }
 
 fn interrupt(app: &AppHandle, tasks: Vec<String>) {
+    crate::audio::interrupt_mic_test(app);
     for id in &tasks {
         crate::delivery::cancel(id);
         crate::text_api::cancel_task_requests(id);
@@ -319,7 +328,7 @@ fn interrupt(app: &AppHandle, tasks: Vec<String>) {
         .0
         .store(false, std::sync::atomic::Ordering::SeqCst);
     let _ = crate::set_interaction_active(app.clone(), false, None);
-    let _ = crate::set_overlay_state(app.clone(), "idle".into(), None, None, None);
+    let _ = crate::set_overlay_state(app.clone(), "idle".into(), None, None, None, None);
 }
 fn notify_reset(app: &AppHandle, status: &Status) {
     publish(app, status);
@@ -388,6 +397,9 @@ fn recreate(app: &AppHandle, generation: u64) {
                     let _ = window.set_zoom(1.0);
                     if config.label == "overlay" {
                         let _ = window.set_focusable(false);
+                        if let Err(error) = crate::restore_overlay_geometry(&app, &window) {
+                            eprintln!("WithType overlay placement: {error}");
+                        }
                     }
                     if let Ok(icon) = crate::app_icon() {
                         let _ = window.set_icon(icon);

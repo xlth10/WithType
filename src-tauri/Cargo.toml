@@ -1,6 +1,6 @@
 [package]
 name = "withtype_windows"
-version = "0.1.0"
+version = "0.2.0"
 description = "WithType Windows voice typing client, inspired by Typefree"
 authors = ["Emergence Lab"]
 edition = "2021"
